@@ -118,8 +118,22 @@ export async function processFile({ db, bucket, fileId, ffmpeg = "ffmpeg", ffpro
   const beat = setInterval(() => { ref.update({ "processing.leaseUntil": nowMs() + limits.leaseMs, "processing.updatedAt": nowMs() }).catch(() => {}); }, limits.heartbeatMs);
   beat.unref?.();
 
+  // The file can be DELETED (or its record replaced) while we work. Anything we wrote under derived/ would then be an orphan no record or quota tracks,
+  // so it is removed again. Only ever touches this file's two deterministic derivative names (the job's IAM condition allows exactly those).
+  const discardDerivatives = async (why) => {
+    await Promise.all([thumbPath, proxyPath].map((p) => bucket.file(p).delete({ ignoreNotFound: true }).catch(() => {})));
+    log(`discarded ${fileId}: ${why}`);
+    return { outcome: "skipped", detail: why };
+  };
+  const stillCurrent = (cur) => !!cur && cur.storagePath === file.storagePath;
+
   const fail = async (status, error) => {
-    await ref.update({ processing: { status, attempts: claim.attempts, error: scrub(error), leaseUntil: null, startedAt: null, finishedAt: nowMs(), updatedAt: nowMs() } });
+    try {
+      await ref.update({ processing: { status, attempts: claim.attempts, error: scrub(error), leaseUntil: null, startedAt: null, finishedAt: nowMs(), updatedAt: nowMs() } });
+    } catch (err) {
+      if (err?.code === 5 || err?.code === "not-found") return await discardDerivatives("file was deleted during processing");
+      throw err;
+    }
     return { outcome: status, detail: scrub(error) };
   };
 
@@ -165,13 +179,17 @@ export async function processFile({ db, bucket, fileId, ffmpeg = "ffmpeg", ffpro
     }
 
     // ---- 6. publish (transaction): the original's metadata is never altered; the file's duration is filled ONLY if it was unknown
+    let published = false;
     await db.runTransaction(async (tx) => {
+      published = false;
       const cur = (await tx.get(ref)).data();
-      if (!cur) return;
+      if (!stillCurrent(cur)) return; // deleted or replaced while we worked: publish nothing (derivatives are discarded below)
+      published = true;
       const update = { processing: { status: "ready", attempts: claim.attempts, leaseUntil: null, startedAt: cur.processing?.startedAt ?? null, finishedAt: nowMs(), updatedAt: nowMs(), error: null, metadata, thumbnailPath: thumbPath, ...proxyOut } };
       if (cur.durationSeconds == null && metadata.durationSeconds != null) update.durationSeconds = metadata.durationSeconds;
       tx.update(ref, update);
     });
+    if (!published) return await discardDerivatives("file was deleted during processing");
     log(`ready ${fileId}: proxy=${proxyOut.proxyPath ? "yes" : proxyOut.proxySkipped}`);
     return { outcome: "ready", detail: proxyOut.proxySkipped ?? "proxy generated" };
   } catch (err) {
