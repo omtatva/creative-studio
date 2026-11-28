@@ -14,7 +14,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   const api = { init: async () => (await post(T, "/api/uploads/init", { workspaceId: W, projectId: P, fileName: "race.mp4", contentType: "video/mp4", sizeBytes: blob.size, lastModified: blob.lastModified, partSizeBytes: 8 * MB })).body, getUrls: async (s, n) => (await post(T, "/api/uploads/parts", { sessionId: s, partNumbers: n })).body.urls, status: async (s) => (await post(T, "/api/uploads/status", { sessionId: s })).body, complete: async (s) => (await post(T, "/api/uploads/complete", { sessionId: s })).body, abort: async () => {}, putPart: async (url, body, op, sig) => { const r = await fetch(url, { method: "PUT", body, signal: sig }); await r.text(); op(body.size); } };
   const up = await new E.MultipartUpload(blob, api, { concurrency: 4 }).start();
   const prefix = `workspaces/${W}/projects/${P}/files/${up.fileId}/`;
-  for (let i = 0; i < 240; i++) { const [has] = await bucket.file(prefix + "derived/thumb.jpg").exists(); if (has) break; await sleep(500); } // delete AFTER the thumbnail exists, while the proxy is being built
+  for (let i = 0; i < 240; i++) { const [objs] = await bucket.getFiles({ prefix: prefix + "derived/" }); if (objs.some((o) => o.name.endsWith("/thumb.jpg"))) break; await sleep(500); } // delete AFTER the thumbnail exists, while the proxy is being built
   console.log("processing status at delete time:", (await db.doc(`files/${up.fileId}`).get()).data()?.processing?.status);
   const del = await post(T, "/api/files/delete", { workspaceId: W, fileId: up.fileId });
   const rightAfter = (await bucket.getFiles({ prefix }))[0].map((f) => f.name.replace(prefix, ""));

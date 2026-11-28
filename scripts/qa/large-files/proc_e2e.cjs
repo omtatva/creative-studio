@@ -14,6 +14,11 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 (async () => {
   const E = await import(pathToFileURL(path.resolve(__dirname, "../../../src/lib/uploads/multipartEngine.ts")).href);
   const P = await import(pathToFileURL(path.resolve(__dirname, "../../../workers/video-processor/src/processor.mjs")).href);
+  const C = await import(pathToFileURL(path.resolve(__dirname, "../../../workers/video-processor/src/callbacks.mjs")).href);
+  // the worker talks ONLY to the backend API (Google-signed ID token; locally minted from the test key — the production job uses the metadata server)
+  const keyFile = path.resolve(__dirname, "../../..", require("./qalib.cjs").env.FIREBASE_SERVICE_ACCOUNT_PATH);
+  const api = C.makeApi({ baseUrl: `${BASE}/api/internal/video-processing`, getToken: C.idTokenSource(process.env.QA_PROCESSOR_AUDIENCE || "feedo-local-processor-test", { keyFile }) });
+  const work = (fileId, extra = {}) => P.processFile({ api, upload: C.uploadToSignedUrl, fileId, ffmpeg: FFMPEG, ffprobe: FFPROBE, ...extra });
   const owner = await mkUser("owner"), viewer = await mkUser("viewer");
   const { W, P: PR } = await mkWorkspace("proc", owner);
   const t = new Date().toISOString();
@@ -66,7 +71,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     check("ORIGINAL object unchanged (SHA-256 identical to what was uploaded; size same)", [sha256Buf(origBuf) === up.sha, origBuf.length === rec.sizeBytes, rec.sizeBytes === up.bytes], [true, true, true]);
     check("metadata extracted: 1920x1080, 30 fps, h264, aac, duration ~20 s", [p.metadata.width, p.metadata.height, Math.round(p.metadata.frameRate), p.metadata.videoCodec, p.metadata.audioCodec, Math.abs(p.metadata.durationSeconds - Number(origProbe.format.duration)) < 0.1], [1920, 1080, 30, "h264", "aac", true]);
     const base = rec.storagePath.replace(/[^/]+$/, "");
-    check("derivatives are SEPARATE objects under derived/ (thumb + proxy), original path untouched", [p.thumbnailPath === `${base}derived/thumb.jpg`, p.proxyPath === `${base}derived/proxy-720p.mp4`, rec.storagePath.includes("/derived/")], [true, true, false]);
+    check("derivatives are SEPARATE objects under derived/{claimId}/ (thumb + proxy), original path untouched", [p.thumbnailPath === `${base}derived/${p.claimId}/thumb.jpg`, p.proxyPath === `${base}derived/${p.claimId}/proxy-720p.mp4`, /^[a-f0-9]{32}$/.test(p.claimId), rec.storagePath.includes("/derived/")], [true, true, true, false]);
     const [thumbExists, proxyExists] = [(await bucket.file(p.thumbnailPath).exists())[0], (await bucket.file(p.proxyPath).exists())[0]];
     check("thumbnail + proxy objects exist in GCS", [thumbExists, proxyExists], [true, true]);
     const proxyLocal = path.join(tmp, "proxy-dl.mp4"); await bucket.file(p.proxyPath).download({ destination: proxyLocal });
@@ -90,12 +95,12 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
     // ---- idempotency: re-running the worker on a READY file does nothing / creates no duplicates
     const objectsBefore = (await bucket.getFiles({ prefix: base })).flat().filter((f) => f && f.name).map((f) => f.name).sort();
-    const again = await P.processFile({ db, bucket, fileId: up.fileId, ffmpeg: FFMPEG, ffprobe: FFPROBE });
+    const again = await work(up.fileId);
     const objectsAfter = (await bucket.getFiles({ prefix: base })).flat().filter((f) => f && f.name).map((f) => f.name).sort();
     check("IDEMPOTENT: processing a READY file again is a no-op (skipped) and creates no extra objects", [again.outcome, JSON.stringify(objectsBefore) === JSON.stringify(objectsAfter)], ["skipped", true]);
     // concurrent workers: only one may hold the claim
     await db.doc(`files/${up.fileId}`).update({ "processing.status": "failed", "processing.attempts": 0 });
-    const [r1, r2] = await Promise.all([P.processFile({ db, bucket, fileId: up.fileId, ffmpeg: FFMPEG, ffprobe: FFPROBE }), P.processFile({ db, bucket, fileId: up.fileId, ffmpeg: FFMPEG, ffprobe: FFPROBE })]);
+    const [r1, r2] = await Promise.all([work(up.fileId), work(up.fileId)]);
     check("CONCURRENT workers: exactly one processes, the other is skipped; result ready; still ONE proxy + ONE thumb", [[r1.outcome, r2.outcome].sort(), (await db.doc(`files/${up.fileId}`).get()).data().processing.status, (await bucket.getFiles({ prefix: `${base}derived/` }))[0].length], [["ready", "skipped"], "ready", 2]);
 
     // ---- authorization of retry
@@ -135,15 +140,15 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     check("FAILED file: Retry (authorized) re-queues, the worker re-runs and reaches READY", [rr.status, pr2.status], [200, "ready"]);
     // too many attempts
     await db.doc(`files/${ur.fileId}`).update({ processing: { status: "failed", attempts: 3, error: "x", updatedAt: Date.now() } });
-    const capped = await P.processFile({ db, bucket, fileId: ur.fileId, ffmpeg: FFMPEG, ffprobe: FFPROBE });
+    const capped = await work(ur.fileId);
     check("attempt cap: after 3 failed attempts the worker stops (no infinite retry), status failed", [capped.outcome, (await db.doc(`files/${ur.fileId}`).get()).data().processing.status], ["skipped", "failed"]);
     // a worker that crashed mid-run leaves a stale lease: it can be taken over
     await db.doc(`files/${ur.fileId}`).update({ processing: { status: "processing", attempts: 1, leaseUntil: Date.now() - 60000, updatedAt: Date.now() } });
-    const takeover = await P.processFile({ db, bucket, fileId: ur.fileId, ffmpeg: FFMPEG, ffprobe: FFPROBE });
+    const takeover = await work(ur.fileId);
     check("STALE lease (crashed worker) is taken over and finished", [takeover.outcome, (await db.doc(`files/${ur.fileId}`).get()).data().processing.status], ["ready", "ready"]);
     // transient failure -> failed + partial proxy cleaned
     await db.doc(`files/${ur.fileId}`).update({ processing: { status: "failed", attempts: 0, updatedAt: Date.now() } });
-    const broken = await P.processFile({ db, bucket, fileId: ur.fileId, ffmpeg: "/definitely/not/ffmpeg", ffprobe: "/definitely/not/ffprobe" });
+    const broken = await work(ur.fileId, { ffmpeg: "/definitely/not/ffmpeg", ffprobe: "/definitely/not/ffprobe" });
     check("transient failure (binary can't run): status failed with a scrubbed message, attempts counted", [broken.outcome, (await db.doc(`files/${ur.fileId}`).get()).data().processing.status, /\/definitely|https?:/.test((await db.doc(`files/${ur.fileId}`).get()).data().processing.error || "")], ["failed", "failed", false]);
   }
 

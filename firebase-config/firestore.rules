@@ -289,6 +289,9 @@ service cloud.firestore {
     match /review_reviewer_identities/{id} { allow read, write: if false; }
     match /review_email_codes/{id} { allow read, write: if false; }
     match /download_tickets/{id} { allow read, write: if false; }
+    // Video-processing claims (which derivative paths a processing attempt may write): created/read/deleted only by the backend
+    // (/api/internal/video-processing via the Admin SDK) on behalf of the processor job. No client may read or write them.
+    match /processing_claims/{id} { allow read, write: if false; }
     // Multipart upload sessions (+ their storage reservations): created/read/settled only by /api/uploads/* via the Admin SDK.
     match /upload_sessions/{id} { allow read, write: if false; }
     match /preview_tickets/{id} { allow read, write: if false; }

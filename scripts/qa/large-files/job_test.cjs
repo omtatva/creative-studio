@@ -28,9 +28,10 @@ const rec = (d) => { const { processing, ...rest } = d; return JSON.parse(JSON.s
   check("job reached status READY, exactly ONE attempt (no duplicate processing), no error, lease released", [p.status, p.attempts, p.error ?? null, p.leaseUntil ?? null], ["ready", 1, null, null]);
   check("ORIGINAL object untouched: SHA-256, size, generation and md5 identical to the BEFORE snapshot", [await sha(orig), Number(meta.size), meta.generation, meta.md5Hash], [before.sha256, before.size, before.generation, before.md5]);
   const newObjs = after.filter((o) => !before.objects.some((b) => b.name === o.name)).map((o) => o.name.replace(prefix, "")).sort();
-  check("ONLY a thumbnail and a proxy were added, both under derived/ (nothing else created, nothing removed)", [newObjs, before.objects.every((b) => after.some((a) => a.name === b.name && a.generation === b.generation))], [["derived/proxy-720p.mp4", "derived/thumb.jpg"], true]);
+  check("ONLY a thumbnail and a proxy were added, both under derived/ (nothing else created, nothing removed)", [newObjs, before.objects.every((b) => after.some((a) => a.name === b.name && a.generation === b.generation))], [[`derived/${p.claimId}/proxy-720p.mp4`, `derived/${p.claimId}/thumb.jpg`], true]);
   check("the file RECORD is unchanged except for `processing` (name, size, path, versions, review status, ...)", JSON.stringify(rec(f)), JSON.stringify(before.record));
-  check("recorded derivative paths point inside derived/ of this file, never at the original", [p.thumbnailPath === `${prefix}derived/thumb.jpg`, p.proxyPath === `${prefix}derived/proxy-720p.mp4`, p.proxyPath !== f.storagePath], [true, true, true]);
+  check("recorded derivative paths point inside derived/ of this file, never at the original", [p.thumbnailPath === `${prefix}derived/${p.claimId}/thumb.jpg`, p.proxyPath === `${prefix}derived/${p.claimId}/proxy-720p.mp4`, p.proxyPath !== f.storagePath], [true, true, true]);
+  check("no server-side claim record left for this file (complete removed it)", (await db.collection("processing_claims").where("fileId", "==", fileId).get()).size, 0);
   const ff = process.env.FFPROBE_PATH; const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "jobtest-"));
   if (ff && p.proxyPath) {
     const pl = path.join(tmp, "proxy.mp4"), tl = path.join(tmp, "thumb.jpg"); await bucket.file(p.proxyPath).download({ destination: pl }); await bucket.file(p.thumbnailPath).download({ destination: tl });

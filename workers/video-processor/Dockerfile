@@ -8,6 +8,6 @@ COPY package.json package-lock.json ./
 RUN npm ci --omit=dev --no-audit --no-fund
 COPY src ./src
 ENV NODE_ENV=production
-# Runs as the job's own service account (see README for the least-privilege roles).
+# Runs as the job's own service account, which needs NO Storage or Firestore roles: it calls the backend with its Google-signed ID token.
 USER node
 CMD ["node", "src/main.mjs"]

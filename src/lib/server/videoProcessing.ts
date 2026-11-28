@@ -2,6 +2,7 @@ import "server-only";
 import { spawn } from "child_process";
 import { adminDb, adminStorage } from "@/lib/server/firebaseAdmin";
 import type { FileProcessing } from "@/types/file.types";
+import { maybeReconcile } from "@/lib/server/videoProcessingJobs";
 
 /**
  * Hands an uploaded video to the BACKGROUND processor (workers/video-processor) — never inline: the upload/finalize APIs return first and processing
@@ -49,6 +50,7 @@ async function trigger(fileId: string): Promise<{ ok: boolean; error?: string }>
 /** Marks a video file `queued` (once) and starts the processor. Best-effort and non-fatal: a failure here must never fail an upload. */
 export async function enqueueVideoProcessing(fileId: string): Promise<void> {
   if (!processorConfigured()) return;
+  maybeReconcile(); // crash-after-upload safety net also runs when no job is claiming anything
   const ref = adminDb().collection("files").doc(fileId);
   const claimed = await adminDb().runTransaction(async (tx) => {
     const snap = await tx.get(ref);
@@ -71,6 +73,7 @@ export async function enqueueVideoProcessing(fileId: string): Promise<void> {
  */
 export async function retryVideoProcessing(fileId: string): Promise<string | null> {
   if (!processorConfigured()) return "Video processing isn't enabled.";
+  maybeReconcile();
   const ref = adminDb().collection("files").doc(fileId);
   const outcome = await adminDb().runTransaction(async (tx) => {
     const snap = await tx.get(ref);
