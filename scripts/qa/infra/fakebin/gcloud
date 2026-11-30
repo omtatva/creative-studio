@@ -1,0 +1,37 @@
+#!/usr/bin/env bash
+# FAKE gcloud for the OFFLINE tests of docs/infra/check-custom-role-refs.sh (never talks to Google). Scenario via STUB_MODE: clean | dirty | badlist | failcmd | realbucket; role contents via PERMS_<role>.
+a="$*"; M=${STUB_MODE:-clean}
+pol() { printf '{\n  "bindings": [\n    {\n      "members": [\n        "%s"\n      ],\n      "role": "%s"\n    }\n  ],\n  "etag": "BwX=",\n  "version": 3\n}\n' "$2" "$1"; }
+role() { printf '{\n  "name": "projects/creative-studio-176c0/roles/%s",\n  "stage": "GA",\n  "includedPermissions": [\n%s\n  ]\n}\n' "$1" "$2"; }
+case "$a" in
+  "config get-value account") echo "tester@example.com";;
+  "auth print-access-token") echo "${STUB_TOKEN:-faketoken}";;
+  "iam roles describe "*)
+    # role contents per scenario: PERMS_<role>="perm1,perm2" ; "NOTFOUND" (default for feedoJobTrigger) ; default = approved design
+    r=$(echo "$a" | awk '{print $4}'); v="PERMS_$r"; perms=${!v:-}
+    if [ -z "$perms" ]; then case "$r" in
+      feedoOriginalReader) perms="storage.objects.get";;
+      feedoDerivedWriter) perms="storage.objects.create,storage.objects.delete";;
+      feedoJobFirestore) perms="datastore.databases.get,datastore.entities.get,datastore.entities.update";;
+      *) perms="NOTFOUND";; esac; fi
+    if [ "$perms" = NOTFOUND ]; then echo "ERROR: (gcloud.iam.roles.describe) NOT_FOUND: The role named projects/creative-studio-176c0/roles/$r was not found." >&2; exit 1; fi
+    PERMS="$perms" R="$r" ${PY:-python3} -c 'import json,os; print(json.dumps({"name":"projects/creative-studio-176c0/roles/"+os.environ["R"],"stage":"GA","includedPermissions":os.environ["PERMS"].split(",")}, indent=2))';;
+  "projects get-iam-policy"*) pol roles/editor serviceAccount:x@y;;
+  "storage buckets list"*) if [ "$M" = realbucket ]; then printf '[
+  {
+    "name": "creative-studio-176c0.firebasestorage.app"
+  }
+]
+'; elif [ "$M" = dirty ]; then printf '[\n  {\n    "name": "real"\n  },\n  {\n    "name": "legacy"\n  },\n  {\n    "name": "broken"\n  }\n]\n'; else printf '[\n  {\n    "name": "real"\n  },\n  {\n    "name": "legacy"\n  }\n]\n'; fi;;
+  "storage buckets get-iam-policy"*) pol roles/storage.legacyBucketOwner projectOwner:p;;
+  "iam service-accounts list"*) if [ "$M" = badlist ]; then echo "WARNING: something odd"; else printf '[\n  {\n    "email": "feedo-video-processor@creative-studio-176c0.iam.gserviceaccount.com"\n  }\n]\n'; fi;;
+  "iam service-accounts get-iam-policy"*) printf '{\n  "etag": "ACAB"\n}\n';;
+  "artifacts repositories list"*) if [ "$M" = failcmd ]; then echo "ERROR: (gcloud.artifacts.repositories.list) PERMISSION_DENIED" >&2; exit 1; fi; printf '[\n  {\n    "name": "projects/creative-studio-176c0/locations/asia-south1/repositories/feedo"\n  }\n]\n';;
+  "artifacts repositories get-iam-policy"*) printf '{\n  "etag": "ACAB"\n}\n';;
+  "run services list"*) printf '[\n  {\n    "metadata": {\n      "name": "creative-studio-backend",\n      "labels": {\n        "cloud.googleapis.com/location": "asia-southeast1"\n      }\n    }\n  }\n]\n';;
+  "run services get-iam-policy"*) pol roles/run.invoker allUsers;;
+  "run regions list"*) printf '[\n  {\n    "locationId": "asia-south1"\n  },\n  {\n    "locationId": "asia-southeast1"\n  }\n]\n';;
+  "run jobs list"*) echo "Listed 0 items." >&2; echo "[]";;
+  "services list"*) echo "run.googleapis.com";;
+  *) echo "UNEXPECTED STUB CALL: $a" >&2; exit 3;;
+esac

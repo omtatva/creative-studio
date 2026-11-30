@@ -9,15 +9,22 @@
 # COVERAGE (why these resources are sufficient):
 #  * A PROJECT-level custom role can only be granted in allow policies of this project and of resources inside it (never on a folder,
 #    the organization, or another project's resources).
-#  * The roles' permissions decide where a binding can take effect, and step 1 verifies (fail-closed) that every permission in each role
-#    belongs to one of these families:
-#      storage.objects.*  -> allow policies on: the project, each bucket, each MANAGED FOLDER. Individual objects cannot carry IAM
-#                            policies: with uniform bucket-level access ON the API refuses object policies; with it OFF objects carry ACLs,
-#                            which only express READER/OWNER and cannot contain a custom role. Managed folders require uniform access.
-#      datastore.*        -> the project only. Firestore/Datastore have NO resource-level IAM policies (their APIs expose no
-#                            getIamPolicy/setIamPolicy method); a per-database grant is a CONDITION on a project-level binding, which the
-#                            project policy read below includes (conditions are printed).
-#      run.jobs.*         -> the project and each Cloud Run JOB (all regions).
+#  * Step 1 checks every permission of every role against an EXPLICIT per-role allowlist (the approved design). Any permission that is
+#    not on that role's list - even one from the same service, e.g. storage.objects.list or storage.objects.setIamPolicy - is reported
+#    and makes the verdict INCOMPLETE; permissions are never accepted by prefix.
+#  * Each allowed permission's grant locations were verified with IAM permissions.queryTestablePermissions (2026-11-30) - the IAM
+#    API that lists which permissions apply to a resource - and all of them are scanned below:
+#      storage.objects.get / .create / .delete         -> project, bucket, managed folder    (scanned: project, every bucket, every managed folder)
+#      datastore.databases.get / .entities.get / .update -> project only                       (scanned: project)
+#      run.jobs.run / .runWithOverrides                 -> project, Cloud Run job             (scanned: project, every job in every region)
+#    Not policy locations: individual objects (queryTestablePermissions rejects object names; with uniform bucket-level access ON the
+#    Storage API refuses object policies; with it OFF objects carry ACLs, which only express READER/OWNER and cannot hold a custom
+#    role) and Firestore/Datastore databases (queryTestablePermissions rejects database names; the Firestore v1/v1beta1/v1beta2 and
+#    Datastore v1/v1beta3 APIs have no getIamPolicy/setIamPolicy method; a per-database grant is a CONDITION on a project-level
+#    binding, which the project read includes - conditions are printed).
+#    Rejected on purpose: storage.objects.getIamPolicy / .setIamPolicy are grantable on project, bucket and managed folder (verified;
+#    they govern object ACLs), but they are not part of any approved Feedo role, so their presence means the role is not the one
+#    reviewed and the scan reports INCOMPLETE instead of accepting it.
 #  * Also read, as a safety net: every service account, Artifact Registry repository and Cloud Run service policy.
 #  * gcloud list commands return every page (no --limit is used); the managed-folder listing follows nextPageToken explicitly.
 set -u
@@ -67,7 +74,7 @@ for i in items:
 
 echo "ACTIVE IDENTITY: $(gcloud config get-value account 2>/dev/null)   project: $PROJECT"
 echo
-echo "=== 1. Custom role definitions (permission families must be within the scanned coverage)"
+echo "=== 1. Custom role definitions (every permission must be on the explicit allowlist of its role)"
 for r in $ROLES; do
   err=$(mktemp -p "$DIR" err.XXXXXX)
   if out=$(gcloud iam roles describe "$r" --project="$PROJECT" --format=json 2> "$err"); then
@@ -78,10 +85,40 @@ try: role=json.loads(sys.stdin.read())
 except Exception as e:
   open(os.environ["FAILS"],"a").write("ROLE %s: describe output unparsable (%s)\n" % (r,e)); raise SystemExit(0)
 perms=role.get("includedPermissions") or []
-print("  %-20s stage=%s deleted=%s permissions=%s" % (r, role.get("stage"), bool(role.get("deleted")), ",".join(perms) or "(none)"))
+if not isinstance(perms,list) or not all(isinstance(p,str) for p in perms):
+  open(os.environ["FAILS"],"a").write("ROLE %s: includedPermissions has an unexpected shape\n" % r); raise SystemExit(0)
+# EXPLICIT allowlist per role (approved design) and the verified grant locations of each allowed permission (see header)
+ALLOWED = {
+  "feedoOriginalReader": ["storage.objects.get"],
+  "feedoDerivedWriter":  ["storage.objects.create", "storage.objects.delete"],
+  "feedoJobFirestore":   ["datastore.databases.get", "datastore.entities.get", "datastore.entities.update"],
+  "feedoJobTrigger":     ["run.jobs.run", "run.jobs.runWithOverrides"],
+}
+LOCATIONS = {
+  "storage.objects.get": "project, bucket, managed folder", "storage.objects.create": "project, bucket, managed folder",
+  "storage.objects.delete": "project, bucket, managed folder", "datastore.databases.get": "project",
+  "datastore.entities.get": "project", "datastore.entities.update": "project",
+  "run.jobs.run": "project, Cloud Run job", "run.jobs.runWithOverrides": "project, Cloud Run job",
+}
+KNOWN_REJECTED = {
+  "storage.objects.getIamPolicy": "grantable on project/bucket/managed folder (verified) but not in the approved design (object-ACL permission)",
+  "storage.objects.setIamPolicy": "grantable on project/bucket/managed folder (verified) but not in the approved design (object-ACL permission)",
+}
+allowed = ALLOWED.get(r)
+print("  %-20s stage=%s deleted=%s" % (r, role.get("stage"), bool(role.get("deleted"))))
+print("      includedPermissions (%d): %s" % (len(perms), ", ".join(perms) or "(none)"))
+if allowed is None:
+  open(os.environ["FAILS"],"a").write("ROLE %s: no allowlist defined for this role\n" % r); raise SystemExit(0)
 for p in perms:
-  if not p.startswith(("storage.objects.","datastore.","run.jobs.")):
-    open(os.environ["FAILS"],"a").write("ROLE %s contains %s, outside the families this scan covers\n" % (r,p))'
+  if p in allowed:
+    print("      OK   %-28s grant locations: %s (all scanned)" % (p, LOCATIONS[p]))
+  else:
+    why = KNOWN_REJECTED.get(p, "not on the allowlist of this role; its grant locations are not verified for this scan")
+    print("      FAIL %-28s %s" % (p, why))
+    open(os.environ["FAILS"],"a").write("ROLE %s contains %s - %s\n" % (r, p, why))
+missing = [p for p in allowed if p not in perms]
+if missing: print("      note: designed permission(s) not present: %s (does not reduce coverage)" % ", ".join(missing))
+else: print("      matches the approved design exactly" if len(perms) == len(allowed) else "")'
   elif grep -q "NOT_FOUND" "$err"; then
     echo "  $(printf '%-20s' "$r") not defined in the project (expected for feedoJobTrigger before step 7); references are still scanned"
   else
