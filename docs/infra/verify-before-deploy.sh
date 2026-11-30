@@ -33,7 +33,7 @@ else:
 echo "Cloud Run service identity (App Hosting runs the backend as this service):"
 gcloud run services describe $BACKEND --region=$BE_REGION --project=$PROJECT --format="value(spec.template.spec.serviceAccountName)" 2>&1 | head -2
 echo "Last 3 rollouts:"
-api "https://firebaseapphosting.googleapis.com/v1beta/projects/$PROJECT/locations/$BE_REGION/backends/$BACKEND/rollouts?pageSize=3&orderBy=createTime%20desc" | py 'import json,sys; j=json.load(sys.stdin); [print(" ", r.get("createTime"), r.get("state"), r.get("build","").split("/")[-1]) for r in j.get("rollouts",[])] or print(" ", j.get("error",{}).get("message","none")[:160])'
+api "https://firebaseapphosting.googleapis.com/v1beta/projects/$PROJECT/locations/$BE_REGION/backends/$BACKEND/rollouts?pageSize=100" | py 'import json,sys; j=json.load(sys.stdin); rs=sorted(j.get("rollouts",[]), key=lambda r: r.get("createTime",""), reverse=True)[:3]; [print(" ", r.get("createTime"), r.get("state"), r.get("build","").split("/")[-1]) for r in rs] or print(" ", (j.get("error") or {}).get("message","none")[:160])'
 [ -z "$RT" ] && RT=firebase-app-hosting-compute@$PROJECT.iam.gserviceaccount.com && echo "(using the App Hosting default: $RT)"
 echo "RUNTIME SA = $RT"
 echo
@@ -65,38 +65,4 @@ gcloud iam policies list --attachment-point="cloudresourcemanager.googleapis.com
 echo "  (empty list = no deny policies)"
 echo
 
-echo "=== 3. References to the custom roles (delete the UNUSED ones only if every line below says NONE)"
-echo "custom roles in the project (incl. deleted):"
-gcloud iam roles list --project=$PROJECT --show-deleted --format="table(name.basename(),stage,deleted)" 2>&1 | sed "s/^/  /"
-POLICIES="project|$PROJ_POL
-bucket|$BKT_POL"
-for sa in $JOB_SA $RT; do POLICIES="$POLICIES
-sa:$sa|$(gcloud iam service-accounts get-iam-policy $sa --format=json 2>&1 | tr -d '\n')"; done
-POLICIES="$POLICIES
-ar-repo:feedo|$(gcloud artifacts repositories get-iam-policy feedo --location=$JOB_REGION --project=$PROJECT --format=json 2>&1 | tr -d '\n')"
-for j in $(gcloud run jobs list --region=$JOB_REGION --project=$PROJECT --format="value(metadata.name)" 2>/dev/null); do POLICIES="$POLICIES
-run-job:$j|$(gcloud run jobs get-iam-policy $j --region=$JOB_REGION --project=$PROJECT --format=json 2>&1 | tr -d '\n')"; done
-POLICIES="$POLICIES
-run-service:$BACKEND|$(gcloud run services get-iam-policy $BACKEND --region=$BE_REGION --project=$PROJECT --format=json 2>&1 | tr -d '\n')"
-echo "Cloud Run jobs in $JOB_REGION: $(gcloud run jobs list --region=$JOB_REGION --project=$PROJECT --format='value(metadata.name)' 2>&1 | tr '\n' ' ')"
-for r in $UNUSED_ROLES $KEEP_ROLES; do
-  REFS=$(POLS="$POLICIES" R="projects/$PROJECT/roles/$r" py '
-import json,os
-out=[]
-for line in os.environ["POLS"].split("\n"):
-  if "|" not in line: continue
-  where,raw=line.split("|",1)
-  try: pol=json.loads(raw)
-  except Exception: out.append("%s: UNREADABLE (%s)" % (where, raw[:100])); continue
-  for b in pol.get("bindings",[]):
-    if b.get("role")==os.environ["R"]: out.append("%s -> %s" % (where, ",".join(b.get("members",[]))))
-print("\n".join(out) if out else "NONE")')
-  tag=$([ "$r" = "feedoJobTrigger" ] && echo "KEEP (not to be deleted)" || echo "unused")
-  echo "--- $r [$tag]"; echo "$REFS" | sed "s/^/    /"
-done
-if gcloud services list --enabled --project=$PROJECT --format="value(config.name)" 2>/dev/null | grep -qx cloudasset.googleapis.com; then
-  echo "Cloud Asset Inventory (all resources in the project):"
-  for r in $UNUSED_ROLES; do echo "  $r: $(gcloud asset search-all-iam-policies --scope=projects/$PROJECT --query="policy:projects/$PROJECT/roles/$r" --format='value(resource)' 2>&1 | tr '\n' ' ')"; done
-else
-  echo "(Cloud Asset API not enabled — NOT enabling it; the explicit checks above cover every resource type this rollout created or uses)"
-fi
+echo "=== 3. References to the custom roles: run docs/infra/check-custom-role-refs.sh (reads every policy as a whole JSON file)"
