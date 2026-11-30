@@ -30,6 +30,7 @@ const t = async (name, p) => { try { await p; passed++; console.log(`PASS  ${nam
     await S("workspaces/ws2/download_history/userC/items/e1", { id: "e1", workspaceId: "ws2", uid: "userC", status: "started" });
     await S("upload_sessions/s1", { id: "s1", workspaceId: "ws1" });
     await S("processing_claims/c1", { fileId: "f1", base: "workspaces/ws1/projects/p1/files/f1/", thumbPath: "x", proxyPath: "y", createdAt: 1 });
+    await S("processing_cleanups/c1", { fileId: "f1", paths: ["x"], publishedAt: 1, cleanupAfter: 2 });
     await S("download_tickets/k1", { uid: "userA" });
     await S("review_shares/r1", { workspaceId: "ws1" });
   });
@@ -66,6 +67,10 @@ const t = async (name, p) => { try { await p; passed++; console.log(`PASS  ${nam
   await t("processing_claims: list denied", assertFails(getDocs(collection(as("userA"), "processing_claims"))));
   await t("processing_claims: workspace owner and Super Admin denied", Promise.all([assertFails(getDoc(doc(as("owner1"), "processing_claims/c1"))), assertFails(getDoc(doc(as("sa", { email: "itsupport@omtatvadigitals.com" }), "processing_claims/c1")))]));
   await t("processing_claims: signed-out denied", assertFails(getDoc(doc(anon(), "processing_claims/c1"))));
+  console.log("--- processing_cleanups (server-only)");
+  for (const [label, fn] of [["get", (d) => getDoc(d)], ["create", (d) => setDoc(doc(d.firestore, "processing_cleanups/new"), { fileId: "f1", paths: ["workspaces/ws1/projects/p1/files/f1/a.mp4"] })], ["update", (d) => updateDoc(d, { paths: ["workspaces/ws1/projects/p1/files/f1/a.mp4"] })], ["delete", (d) => deleteDoc(d)]])
+    await t(`processing_cleanups: project member ${label} denied`, assertFails(fn(doc(as("userA"), "processing_cleanups/c1"))));
+  await t("processing_cleanups: list denied; owner, Super Admin and signed-out denied", Promise.all([assertFails(getDocs(collection(as("userA"), "processing_cleanups"))), assertFails(getDoc(doc(as("owner1"), "processing_cleanups/c1"))), assertFails(getDoc(doc(as("sa", { email: "itsupport@omtatvadigitals.com" }), "processing_cleanups/c1"))), assertFails(getDoc(doc(anon(), "processing_cleanups/c1")))]));
   for (const c of ["download_tickets/k1", "review_shares/r1"]) await t(`${c.split("/")[0]}: (unchanged) server-only`, assertFails(getDoc(doc(as("userA"), c))));
 
   console.log("--- existing permissions unchanged (project / file / comment / workspace isolation)");

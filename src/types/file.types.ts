@@ -75,6 +75,14 @@ export interface FileProcessing {
   proxyBytes?: number | null;
   /** Why no proxy exists even though processing succeeded (e.g. already small, too long). */
   proxySkipped?: string | null;
+  /**
+   * The run whose outputs the fields above describe. metadata/thumbnailPath/proxy* are the PUBLISHED result: they only change when a new run
+   * completes (one atomic swap), and stay valid — and in use — while a later run is queued, processing or has failed.
+   */
+  publishedClaimId?: string | null;
+  publishedAt?: number | null;
+  /** The current/last processing run (server-issued). */
+  claimId?: string | null;
 }
 
 /**

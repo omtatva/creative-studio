@@ -1,59 +1,66 @@
-# Cloud Run Job runbook v6 — video processor, Option 1 (backend-mediated)
+# Cloud Run Job runbook v7 — video processor, Option 1 (backend-mediated)
 
-STATUS: nothing in this document has been run. Every section needs its own explicit approval. A6 (project-level Firestore access for the job) is NOT approved and is not part of this design.
+STATUS: nothing in this document has been run. Every step needs its own explicit approval. A6 (project-level Firestore access for the job) is NOT approved and is not part of this design.
 
-Architecture (see `docs/video-processing.md`): the job's service account holds **no roles at all** — no Firestore, no Storage, no signing. It calls the backend's `/api/internal/video-processing/{claim,heartbeat,complete,fail}` with a Google-signed ID token from the Cloud Run metadata server; the backend (App Hosting runtime identity) does every read, write and signature, scoped to the one file.
+Architecture (see `docs/video-processing.md`): the job's service account holds **no roles at all** — no Firestore, no Storage, no signing. It calls the backend's `/api/internal/video-processing/{claim,heartbeat,complete,fail}` with a Google-signed ID token from the Cloud Run metadata server; the backend (App Hosting runtime identity) does every read, write and signature, scoped to the one file. A published thumbnail/proxy is only ever replaced by an atomic swap when a newer run completes; the replaced objects are deleted 4 h later (the playback-ticket lifetime).
 
 Fixed identifiers (copy exactly; no spaces anywhere):
-- project `creative-studio-176c0`, job region `asia-south1`, bucket `creative-studio-176c0.firebasestorage.app`, backend `creative-studio-backend` (asia-southeast1), site `https://otdfeedo.omtatvadigitals.com`
-- Artifact Registry repo `feedo` (exists, created in A1 — keep), image `video-processor`
-- job service account `feedo-video-processor@creative-studio-176c0.iam.gserviceaccount.com` (exists, created in A2 — keep; it must stay WITHOUT any role binding)
-- backend runtime service account `firebase-app-hosting-compute@creative-studio-176c0.iam.gserviceaccount.com`
+- project `creative-studio-176c0`, job region `asia-south1`, bucket `creative-studio-176c0.firebasestorage.app`, App Hosting backend `creative-studio-backend` (`asia-southeast1`), site `https://otdfeedo.omtatvadigitals.com`
+- Artifact Registry repo `feedo` (exists — KEEP), image `video-processor`
+- job service account `feedo-video-processor@creative-studio-176c0.iam.gserviceaccount.com` (exists — KEEP; must stay WITHOUT any role binding)
+- backend runtime service account `firebase-app-hosting-compute@creative-studio-176c0.iam.gserviceaccount.com` — confirmed 2026-11-30: production signs its direct-download URLs as this account (`X-Goog-Credential`), i.e. the Admin SDK runs on Application Default Credentials, no key
 - callback base URL and token audience (same string): `https://otdfeedo.omtatvadigitals.com/api/internal/video-processing`
-- Image to push: local `feedo-vp:opt1`, image id `sha256:d6954aa801b10fa66d5658d0a6c30e13593be14806cbcbd086d7453d74342ba9` (Node 22 + Debian ffmpeg 5.1.9, zero npm dependencies, non-root; worker sources verified byte-identical to the committed `workers/video-processor/src`). Superseded and NOT to be pushed: `feedo-vp:local` (`613ad6a0…`, old direct-access worker), `e755438c…`, and the earlier `feedo-vp:opt1` build `9505d57b…`. The `omtatva-ai` image belongs to another product and must never be used.
+- custom roles to DELETE (unused): `projects/creative-studio-176c0/roles/feedoOriginalReader`, `projects/creative-studio-176c0/roles/feedoDerivedWriter`, `projects/creative-studio-176c0/roles/feedoJobFirestore`
+- custom role to KEEP / create later (step 7): `projects/creative-studio-176c0/roles/feedoJobTrigger`
+- Image to push: local `feedo-vp:opt1`, image id `sha256:d6954aa801b10fa66d5658d0a6c30e13593be14806cbcbd086d7453d74342ba9` (Node 22 + Debian ffmpeg 5.1.9, zero npm dependencies, non-root; its three worker sources are byte-identical to the committed `workers/video-processor/src`). NOT to be pushed: `feedo-vp:local` (`613ad6a0…`), `e755438c…`, `9505d57b…`, and the `omtatva-ai` image (another product).
 
 ## Minimum IAM (complete list)
 | Identity | Permission | Scope | Status |
 |---|---|---|---|
-| job SA `feedo-video-processor` | **none** (an ID token for itself comes from the metadata server and needs no grant) | — | keep it with zero bindings |
-| backend runtime SA | Firestore read/write/delete, `storage.objects.get/create/delete/list`, `iam.serviceAccounts.signBlob` on itself | existing | already in place (see "Runtime identity evidence") |
-| backend runtime SA | `run.jobs.run` + `run.jobs.runWithOverrides` (to start the job with a `FILE_ID` override) | the job resource ONLY | NEW, section F (custom role `feedoJobTrigger`; predefined alternative `roles/run.jobsExecutorWithOverrides` adds `run.executions.cancel`) |
-| Cloud Run service agent | pull the image from `feedo` in the same project | existing default | nothing to add |
-| your account (deployer) | push to `feedo`; `run.jobs.create/get/run/runWithOverrides`; `iam.serviceAccounts.actAs` on the job SA only; `iam.roles.create/delete`; `run.jobs.setIamPolicy` (section F only) | as listed | check with `docs/infra/preflight-identity.sh` items 1, 2, 4, 5, 6 (item 3 — bucket/project IAM — is no longer needed) |
+| job SA `feedo-video-processor` | **none** (its ID token comes from the metadata server and needs no grant) | — | keep with zero bindings |
+| backend runtime SA | Firestore `datastore.entities.get/list/create/update/delete`; `storage.objects.get/create/delete/list` on the bucket; `iam.serviceAccounts.signBlob` on itself | existing | get/list/delete + signBlob proven by production behaviour; **`storage.objects.create` NOT yet verified** — step 0 decides |
+| backend runtime SA | `run.jobs.run` + `run.jobs.runWithOverrides` | the job resource ONLY | NEW, step 7 (`feedoJobTrigger`) |
+| Cloud Run service agent | pull from `feedo` in the same project | existing default | nothing to add |
+| your account | push to `feedo`; `run.jobs.create/get/run/runWithOverrides`; `iam.serviceAccounts.actAs` on the job SA only; `iam.roles.create/delete`; `run.jobs.setIamPolicy` (step 7) | as listed | `docs/infra/preflight-identity.sh` items 1, 2, 4, 5, 6 |
 
-Runtime identity evidence (read-only, 2026-11-28): Firestore get/list/create/update/delete and Storage list/delete are proven by production behaviour — IT Support's deletions on 2026-11-26 went through `/api/files/delete` (record + activity-log writes, `deleteFiles(prefix)`) and left zero objects; Storage get + `signBlob` are proven by production direct downloads. `storage.objects.create` has no production exercise yet (multipart is off). Of all predefined roles that grant `storage.objects.delete`, only `roles/storage.expressModeServiceOutput` lacks `create`; App Hosting's own `roles/firebaseapphosting.computeRunner` includes get/create/delete/list. Confirm exactly (read-only) with:
-```bash
-gcloud projects get-iam-policy creative-studio-176c0 --flatten="bindings[].members" --filter="bindings.members:serviceAccount:firebase-app-hosting-compute@creative-studio-176c0.iam.gserviceaccount.com" --format="table(bindings.role,bindings.condition.title)"
-```
-Expected: `roles/firebaseapphosting.computeRunner` and/or a Firebase admin role, no condition. The first controlled run (section D) exercises `create` for real.
+## Deployment facts the order relies on
+- App Hosting rolls out automatically from the live branch (`main`) — "Automatic rollouts are enabled by default" (Firebase docs); step 0 prints this backend's actual `rolloutPolicy`. One push = one build + rollout of the pushed HEAD. A failed build never replaces the serving release.
+- Production's existing variables (Firebase web config, Gmail OAuth, …) are NOT in `apphosting.yaml`: they are set in the console (backend Settings > Environment). Console and `apphosting.yaml` variables are combined; for the SAME name the console wins. The two new names must therefore not already exist in the console (step 0 reminder), and adding them to `apphosting.yaml` cannot change any existing variable.
+- No intermediate state is broken: code without the two variables → the internal routes answer 404 and nothing is queued (no `VIDEO_PROCESSOR_JOB`); code + variables but no job → the routes answer 401 to anyone without the job's token, still nothing queued; rules are order-independent (they only add explicit denies for two server-only collections; the backend uses the Admin SDK). Production has no `processing` data yet, so the playback change (published proxy kept across reprocessing; pre-swap tickets keep working) changes nothing for existing files.
 
-## R. Delete the three unused custom roles (approved; references checked first)
-`feedoOriginalReader`, `feedoDerivedWriter`, `feedoJobFirestore` were made for the rejected direct-access design. Read-only check (my read-only probe on 2026-11-28 found no binding on the bucket — the only policy readable to it; project / service-account / repository policies need your account):
+## Execution sequence (each numbered step needs your approval; "you" = Cloud Shell / console, "me" = this machine)
+**0. you — read-only verification.** Paste `docs/infra/verify-before-deploy.sh` into Cloud Shell (save as `verify-before-deploy.sh`, run `bash verify-before-deploy.sh`), paste the output back. It only describes/lists/reads policies. Also look at console → App Hosting → `creative-studio-backend` → Settings → Environment and confirm none of `VIDEO_PROCESSOR_CALLER`, `VIDEO_PROCESSOR_AUDIENCE`, `VIDEO_PROCESSOR_JOB`, `NEXT_PUBLIC_MULTIPART_UPLOADS` exist there.
+Gate — continue only if: runtime SA = `firebase-app-hosting-compute@…`; `HAS` (unconditional) for all nine permissions incl. `storage.objects.create`; no deny policy; `rolloutPolicy` names `main` and is not disabled (if it is disabled, step 3 ends with a manual rollout from the console); the three unused roles show `NONE` everywhere (no `UNREADABLE` line). If `storage.objects.create` is MISSING: STOP — nothing is granted without a separate approval.
+
+**1. you — delete the three unused custom roles** (only after step 0 shows `NONE` for each; `feedoJobTrigger`, the service account and the `feedo` repository are NOT touched):
 ```bash
-PROJECT=creative-studio-176c0; BUCKET=creative-studio-176c0.firebasestorage.app
-SA=feedo-video-processor@$PROJECT.iam.gserviceaccount.com; RT=firebase-app-hosting-compute@$PROJECT.iam.gserviceaccount.com
-for R in feedoOriginalReader feedoDerivedWriter feedoJobFirestore; do
-  ROLE=projects/$PROJECT/roles/$R; echo "== $R"
-  gcloud iam roles describe $R --project=$PROJECT --format="value(name,stage,deleted)"
-  echo "project:  $(gcloud projects get-iam-policy $PROJECT --flatten='bindings[]' --filter="bindings.role=$ROLE" --format='value(bindings.members)')"
-  echo "bucket:   $(gcloud storage buckets get-iam-policy gs://$BUCKET --flatten='bindings[]' --filter="bindings.role=$ROLE" --format='value(bindings.members)')"
-  echo "job SA:   $(gcloud iam service-accounts get-iam-policy $SA --flatten='bindings[]' --filter="bindings.role=$ROLE" --format='value(bindings.members)')"
-  echo "runtime:  $(gcloud iam service-accounts get-iam-policy $RT --flatten='bindings[]' --filter="bindings.role=$ROLE" --format='value(bindings.members)')"
-  echo "repo:     $(gcloud artifacts repositories get-iam-policy feedo --location=asia-south1 --flatten='bindings[]' --filter="bindings.role=$ROLE" --format='value(bindings.members)')"
-done
-gcloud run jobs list --region=asia-south1 --format="value(name)"      # expected: empty (no job exists yet, so no job policy can reference them)
-```
-Delete ONLY if every `project/bucket/job SA/runtime/repo` line is empty:
-```bash
+PROJECT=creative-studio-176c0
 gcloud iam roles delete feedoOriginalReader --project=$PROJECT --quiet
 gcloud iam roles delete feedoDerivedWriter  --project=$PROJECT --quiet
 gcloud iam roles delete feedoJobFirestore   --project=$PROJECT --quiet
-gcloud iam roles list --project=$PROJECT --show-deleted --format="table(name,deleted)"   # the three show deleted=True
+gcloud iam roles list --project=$PROJECT --show-deleted --format="table(name.basename(),deleted)"   # the three: deleted=True
 ```
-The service account and the `feedo` repository are NOT deleted. A deleted custom role can be restored with `gcloud iam roles undelete` for 7 days; its ID cannot be reused for about 37 days.
+Undo within 7 days: `gcloud iam roles undelete <ROLE_ID> --project=$PROJECT` (IDs cannot be reused for ~37 days).
 
-## B. Push the verified image (this machine, PowerShell) — no rebuild
-Get a 1-hour token in Cloud Shell (`gcloud auth print-access-token`), then:
+**2. me — Firestore rules** (adds deny-all for `processing_claims` and `processing_cleanups`; every other rule identical to the live release):
+`npx firebase deploy --only firestore:rules --project creative-studio-176c0` — then I confirm the live release equals the repo file.
+Rollback: redeploy the previous rules file (the default deny still covers both collections).
+
+**3. me — code + the two runtime variables in ONE rollout.** Add to `apphosting.yaml` (new top-level `env:` list; nothing else changes), commit, then push `main` (`4000986`, `1f0e0ff`, the correction commit and this env commit):
+```yaml
+env:
+  - variable: VIDEO_PROCESSOR_CALLER
+    value: feedo-video-processor@creative-studio-176c0.iam.gserviceaccount.com
+    availability: [RUNTIME]
+  - variable: VIDEO_PROCESSOR_AUDIENCE
+    value: https://otdfeedo.omtatvadigitals.com/api/internal/video-processing
+    availability: [RUNTIME]
+```
+Both are public identifiers (not secrets). `VIDEO_PROCESSOR_JOB` stays unset → uploads are not queued, no job is started by the app.
+Verify after the rollout is live: (a) `curl -s -o /dev/null -w "%{http_code}\n" -X POST https://otdfeedo.omtatvadigitals.com/api/internal/video-processing/claim` → `401` (a 404 means the variables did not arrive); (b) site loads and sign-in works; (c) disposable direct-download probe still `direct:true` signed by the runtime SA; (d) an existing video still previews (original); (e) multipart still `MULTIPART_DISABLED`.
+Rollback: console → Rollouts → roll back to the previous rollout (fastest), then revert the commits on `main`.
+
+**4. you — push the verified image** (PowerShell on this machine; no rebuild). Token from Cloud Shell: `gcloud auth print-access-token`.
 ```powershell
 docker image inspect feedo-vp:opt1 --format '{{.Id}}'     # must print sha256:d6954aa801b10fa66d5658d0a6c30e13593be14806cbcbd086d7453d74342ba9
 $env:AR_TOKEN = "<paste token>"
@@ -63,23 +70,7 @@ docker push asia-south1-docker.pkg.dev/creative-studio-176c0/feedo/video-process
 docker logout asia-south1-docker.pkg.dev; Remove-Item Env:AR_TOKEN
 ```
 
-## C. Backend first (code, rules, env) — job stays unused
-1. Push the local commits to `main` (App Hosting rolls out). Without the env below the internal routes answer 404 and nothing changes for users.
-2. Firestore rules (adds `processing_claims` deny-all; everything else identical to the live release):
-   `npx firebase deploy --only firestore:rules --project creative-studio-176c0`
-3. `apphosting.yaml` (RUNTIME only), committed + pushed:
-```yaml
-  - variable: VIDEO_PROCESSOR_CALLER
-    value: feedo-video-processor@creative-studio-176c0.iam.gserviceaccount.com
-    availability: [RUNTIME]
-  - variable: VIDEO_PROCESSOR_AUDIENCE
-    value: https://otdfeedo.omtatvadigitals.com/api/internal/video-processing
-    availability: [RUNTIME]
-```
-   These enable ONLY the authenticated callback routes. `VIDEO_PROCESSOR_JOB` stays unset, so uploads are not queued and no job is started by the app.
-4. Verify: `curl -s -o /dev/null -w "%{http_code}\n" -X POST https://otdfeedo.omtatvadigitals.com/api/internal/video-processing/claim` → `401` (before step 3: `404`).
-
-## C2. Create the job (Cloud Shell)
+**5. you — create the job** (no role is granted to its service account):
 ```bash
 PROJECT=creative-studio-176c0; REGION=asia-south1; SA=feedo-video-processor@$PROJECT.iam.gserviceaccount.com
 CB=https://otdfeedo.omtatvadigitals.com/api/internal/video-processing
@@ -89,24 +80,19 @@ gcloud run jobs create feedo-video-processor --image=$IMAGE --region=$REGION --s
   --cpu=4 --memory=8Gi --task-timeout=2h --max-retries=0 --tasks=1 --parallelism=1 \
   --set-env-vars=VIDEO_PROCESSOR_CALLBACK_URL=$CB,VIDEO_PROCESSOR_AUDIENCE=$CB,FFMPEG_THREADS=4 --labels=app=feedo,purpose=video-processing
 gcloud run jobs describe feedo-video-processor --region=$REGION --format="yaml(spec.template.spec.template.spec.serviceAccountName,spec.template.spec.template.spec.containers[0].image,spec.template.spec.template.spec.containers[0].env,spec.template.spec.template.spec.maxRetries,spec.template.spec.template.spec.timeoutSeconds)"
-# the job SA must still have NO role anywhere (expect both empty):
-gcloud projects get-iam-policy $PROJECT --flatten="bindings[].members" --filter="bindings.members:serviceAccount:$SA" --format="value(bindings.role)"
-gcloud storage buckets get-iam-policy gs://creative-studio-176c0.firebasestorage.app --flatten="bindings[].members" --filter="bindings.members:serviceAccount:$SA" --format="value(bindings.role)"
+gcloud projects get-iam-policy $PROJECT --flatten="bindings[].members" --filter="bindings.members:serviceAccount:$SA" --format="value(bindings.role)"                                        # expect empty
+gcloud storage buckets get-iam-policy gs://creative-studio-176c0.firebasestorage.app --flatten="bindings[].members" --filter="bindings.members:serviceAccount:$SA" --format="value(bindings.role)"   # expect empty
 ```
-`--task-timeout=2h` must stay below the 3 h signed-URL lifetime. No secrets, no key file: the token comes from the metadata server.
+`--task-timeout=2h` stays below the 3 h signed-URL lifetime. Rollback: `gcloud run jobs delete feedo-video-processor --region=$REGION --quiet`.
 
-## D. One controlled run (separate approval)
-The earlier QA input (`lYv8l1J9N63Q3xJAtIOj`) was deleted on 2026-11-26. Upload one QA video in the production UI to the Feedo Integration TEST project, then:
-1. me: `node scripts/qa/large-files/job_test.cjs snapshot <fileId>` (SHA-256/size/generation of the original + record + object list)
+**6. both — one controlled run.** Upload one QA video in the production UI to the Feedo Integration TEST project (the earlier QA input was deleted on 2026-11-26), then:
+1. me: `node scripts/qa/large-files/job_test.cjs snapshot <fileId>`
 2. you: `gcloud run jobs execute feedo-video-processor --region=asia-south1 --update-env-vars=FILE_ID=<fileId> --wait`
 3. you: `gcloud logging read 'resource.type="cloud_run_job" AND resource.labels.job_name="feedo-video-processor"' --limit=50 --freshness=1h --format='value(timestamp,severity,textPayload)'`
-4. me: `node scripts/qa/large-files/job_test.cjs verify <fileId>` — original byte-identical, only `derived/{claimId}/thumb.jpg` + `proxy-720p.mp4` added, record changed only in `processing`, one attempt, proxy/thumbnail validated with ffprobe, no claim record left.
-On any 401/403 in the log: stop and report; no widening of permissions.
+4. me: `node scripts/qa/large-files/job_test.cjs verify <fileId>` — original byte-identical; only `derived/{claimId}/thumb.jpg` + `proxy-720p.mp4` added (this is the first production `storage.objects.create` by the runtime SA's signed URLs); record changed only in `processing`; one attempt; ffprobe checks; no claim record left.
+On any 401/403: stop and report; no widening of permissions.
 
-## E. Enabling MULTIPART uploads in production (separate approval)
-Unchanged from v5: `NEXT_PUBLIC_MULTIPART_UPLOADS="1"` with `availability: [BUILD, RUNTIME]` in `apphosting.yaml`; verify `/api/uploads/init` → 401 instead of `MULTIPART_DISABLED`; then production browser QA. Rollback: set `"0"` and push, or roll back the rollout in the console.
-
-## F. Enabling VIDEO PROCESSING in production (separate approval; only after D passes)
+**7. later, separate approval — enable processing for uploads** (only after 6 passes):
 ```bash
 gcloud iam roles create feedoJobTrigger --project=$PROJECT --stage=GA --title="Feedo job trigger" \
   --description="Start the video-processor job with a FILE_ID override" --permissions=run.jobs.run,run.jobs.runWithOverrides
@@ -115,14 +101,14 @@ gcloud run jobs add-iam-policy-binding feedo-video-processor --region=$REGION \
 gcloud run jobs get-iam-policy feedo-video-processor --region=$REGION --format=yaml      # verify: exactly this one binding
 gcloud run jobs update feedo-video-processor --region=$REGION --max-retries=1
 ```
-Then `apphosting.yaml` (RUNTIME): `VIDEO_PROCESSOR_JOB=feedo-video-processor`, `VIDEO_PROCESSOR_REGION=asia-south1`; commit + push. Verify with one QA upload: queued → processing → ready, one execution, proxy plays, original unchanged.
+then add `VIDEO_PROCESSOR_JOB=feedo-video-processor` and `VIDEO_PROCESSOR_REGION=asia-south1` (RUNTIME) to `apphosting.yaml`, commit, push. Verify with one QA upload: queued → processing → ready, one execution, proxy plays, original unchanged.
+Rollback: remove the two variables (push); `gcloud run jobs remove-iam-policy-binding feedo-video-processor --region=$REGION --member=serviceAccount:firebase-app-hosting-compute@$PROJECT.iam.gserviceaccount.com --role=projects/$PROJECT/roles/feedoJobTrigger`.
 
-## Rollback
-- Processing off: remove `VIDEO_PROCESSOR_JOB`/`VIDEO_PROCESSOR_REGION` (push) — new uploads get no `processing` field. Then `gcloud run jobs remove-iam-policy-binding feedo-video-processor --region=$REGION --member=serviceAccount:firebase-app-hosting-compute@$PROJECT.iam.gserviceaccount.com --role=projects/$PROJECT/roles/feedoJobTrigger` and `gcloud iam roles delete feedoJobTrigger --project=$PROJECT --quiet`.
-- Callbacks off: remove `VIDEO_PROCESSOR_CALLER`/`VIDEO_PROCESSOR_AUDIENCE` (push) — the internal routes return 404; a running job then fails its callbacks and changes nothing.
-- Job: `gcloud run jobs delete feedo-video-processor --region=$REGION --quiet`. The image can stay in `feedo` (a few cents/month) or be deleted with `gcloud artifacts docker images delete $REGION-docker.pkg.dev/$PROJECT/feedo/video-processor@$DIGEST --quiet`.
-- Rules: redeploying the previous rules file only removes the explicit `processing_claims` deny; the default-deny still applies.
-- Data: derivatives live only under `files/{id}/derived/`; deleting a file removes them. Leftover claim records are harmless and are cleared by reconciliation.
+**8. later, separate approval — multipart uploads.** `NEXT_PUBLIC_MULTIPART_UPLOADS="1"` with `availability: [BUILD, RUNTIME]` in `apphosting.yaml`; verify `/api/uploads/init` → 401 instead of `MULTIPART_DISABLED`; production browser QA. Rollback: `"0"` + push, or roll back the rollout.
+
+## Rollback summary
+- Callbacks off: remove `VIDEO_PROCESSOR_CALLER`/`VIDEO_PROCESSOR_AUDIENCE` (push) → internal routes 404; a running job fails its callbacks and changes nothing.
+- Data: derivatives live only under `files/{id}/derived/`; deleting a file removes them. Leftover `processing_claims` / `processing_cleanups` records are harmless and are cleared by reconciliation.
 
 ## Cost
-Billed only while an execution runs: 4 vCPU + 8 GiB ≈ US$0.42 per hour; a short QA video ≈ US$0.01–0.02; worst case per execution capped by the 2 h timeout ≈ US$0.85. Artifact Registry ≈ US$0.10 per GB-month for the ~256 MB image.
+Billed only while an execution runs: 4 vCPU + 8 GiB ≈ US$0.42 per hour; a short QA video ≈ US$0.01–0.02; worst case per execution capped by the 2 h timeout ≈ US$0.85. Artifact Registry ≈ US$0.10 per GB-month for the ~256 MB image. Replaced derivatives are kept 4 h before deletion.

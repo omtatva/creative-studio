@@ -2,7 +2,7 @@ import "server-only";
 import { spawn } from "child_process";
 import { adminDb, adminStorage } from "@/lib/server/firebaseAdmin";
 import type { FileProcessing } from "@/types/file.types";
-import { maybeReconcile } from "@/lib/server/videoProcessingJobs";
+import { maybeReconcile, publishedFields } from "@/lib/server/videoProcessingJobs";
 
 /**
  * Hands an uploaded video to the BACKGROUND processor (workers/video-processor) — never inline: the upload/finalize APIs return first and processing
@@ -58,7 +58,8 @@ export async function enqueueVideoProcessing(fileId: string): Promise<void> {
     if (!snap.exists || !file || file.assetType !== "video" || typeof file.storagePath !== "string") return false;
     const p = file.processing as FileProcessing | undefined;
     if (p && (p.status === "queued" || p.status === "ready" || p.status === "unsupported" || (p.status === "processing" && (p.leaseUntil ?? 0) > Date.now()))) return false;
-    const next: FileProcessing = { status: "queued", attempts: p?.attempts ?? 0, updatedAt: Date.now(), error: null, leaseUntil: null };
+    // a previously PUBLISHED result (thumbnail/proxy/metadata) is kept — and keeps being played — until a new run publishes
+    const next: FileProcessing = { ...publishedFields(p), status: "queued", attempts: p?.attempts ?? 0, updatedAt: Date.now(), error: null, leaseUntil: null };
     tx.update(ref, { processing: next });
     return true;
   });
@@ -83,7 +84,7 @@ export async function retryVideoProcessing(fileId: string): Promise<string | nul
     if (p?.status === "ready") return "This file is already processed.";
     if (p?.status === "unsupported") return "This video format can't be processed.";
     if (p?.status === "processing" && (p.leaseUntil ?? 0) + LEASE_GRACE_MS > Date.now()) return "Processing is already running.";
-    tx.update(ref, { processing: { status: "queued", attempts: 0, updatedAt: Date.now(), error: null, leaseUntil: null } satisfies FileProcessing });
+    tx.update(ref, { processing: { ...publishedFields(p), status: "queued", attempts: 0, updatedAt: Date.now(), error: null, leaseUntil: null } satisfies FileProcessing });
     return null;
   });
   if (outcome) return outcome;

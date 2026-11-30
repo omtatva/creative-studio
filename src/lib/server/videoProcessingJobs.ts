@@ -1,6 +1,7 @@
 import "server-only";
 import { randomBytes } from "crypto";
 import { adminDb, adminStorage } from "@/lib/server/firebaseAdmin";
+import { PREVIEW_TICKET_TTL_MS } from "@/lib/server/ttl";
 
 /**
  * The video-processing STATE MACHINE, run by the backend on behalf of the Cloud Run Job (which has no Firestore, no Storage and no signing permission).
@@ -10,12 +11,20 @@ import { adminDb, adminStorage } from "@/lib/server/firebaseAdmin";
  * Every claim writes to ITS OWN folder: files/{id}/derived/{claimId}/{thumb.jpg,proxy-720p.mp4}. So a superseded worker can never overwrite what
  * another claim published; its outputs are simply discarded.
  *
+ * PUBLISHED outputs (processing.{thumbnailPath,proxyPath,proxyBytes,proxyContentType,proxySkipped,metadata,publishedClaimId,publishedAt}) are only ever
+ * changed by a successful `complete`, in ONE transaction that swaps the reference to the new claim's outputs. Queueing, claiming, heartbeats, failures,
+ * supersession and reconciliation keep them (and their objects) intact, so playback never sees a reference to a missing object. The previous
+ * published objects are deleted only AFTER that swap has committed, and only once every preview ticket that could still point at them has expired
+ * (processing_cleanups/{claimId}, written in the swap transaction itself, so a crash cannot lose it). Every deletion goes through deleteUnpublished(),
+ * which re-reads the file and never deletes an object the record currently references.
+ *
  *   claim      transaction: queued/failed/stale-lease -> processing (attempts+1, new claimId, lease). Returns a READ-only signed URL for the original and
  *              WRITE-only signed URLs pinned to this claim's two output names (valid 3 h, longer than the job's 2 h task timeout). A superseded claim's
- *              outputs are deleted. ready / unsupported / live lease / too many attempts -> skip.
+ *              outputs are deleted (never published ones). ready / unsupported / live lease / too many attempts -> skip.
  *   heartbeat  extends the lease of the CURRENT claim only.
- *   complete   ownership first, then verifies the outputs really exist in GCS, then (transaction) processing -> ready for the CURRENT claim only.
- *   fail       (transaction) processing -> failed | unsupported (fixed server-side messages); the claim's outputs are removed.
+ *   complete   ownership first, then verifies the outputs really exist in GCS, then (transaction) processing -> ready for the CURRENT claim only,
+ *              switching the published reference; afterwards the previously published objects are deleted.
+ *   fail       (transaction) processing -> failed | unsupported (fixed server-side messages); the claim's outputs are removed, published ones kept.
  *   reconcile  claims older than the signed-URL lifetime can no longer write anything: anything they produced that is not the file's published
  *              output is deleted, and a claim whose worker died mid-run is marked failed. Runs on every claim, from the backend's own
  *              enqueue/retry paths (throttled, see maybeReconcile) and via the reconcile action. Claim records have NO TTL on purpose.
@@ -31,6 +40,8 @@ export const JOB_LIMITS = {
   /** a claim older than this (URL lifetime + margin) is final: whatever it wrote and isn't published is an orphan */
   reconcileAfterMs: 3 * 60 * 60 * 1000 + 20 * 60 * 1000,
   reconcileBatch: 25,
+  /** objects replaced by a newer published result stay this long, so playback tickets issued before the swap keep working */
+  replacedGraceMs: PREVIEW_TICKET_TTL_MS,
 };
 export const FILE_ID_RE = /^[A-Za-z0-9_-]{8,64}$/;
 export const CLAIM_ID_RE = /^[a-f0-9]{32}$/;
@@ -63,10 +74,30 @@ export const claimOutputs = (base: string, claimId: string): Outputs => ({ thumb
 
 const fileRef = (fileId: string) => adminDb().collection("files").doc(fileId);
 const claimRef = (claimId: string) => adminDb().collection("processing_claims").doc(claimId);
+const cleanupRef = (claimId: string) => adminDb().collection("processing_cleanups").doc(claimId);
 
-async function deleteOutputs(o: Outputs | null) {
-  if (!o) return;
-  await Promise.all([o.thumbPath, o.proxyPath].map((p) => adminStorage().file(p).delete({ ignoreNotFound: true }).catch(() => undefined)));
+/** The fields that make up a file's PUBLISHED processing result — carried over unchanged by every state change except a successful complete. */
+const PUBLISHED_KEYS = ["metadata", "thumbnailPath", "proxyPath", "proxyContentType", "proxyBytes", "proxySkipped", "publishedClaimId", "publishedAt"] as const;
+export function publishedFields(p: FileDoc | null | undefined): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  if (!p) return out;
+  for (const k of PUBLISHED_KEYS) if (p[k] !== undefined) out[k] = p[k];
+  return out;
+}
+const publishedPaths = (p: FileDoc | null | undefined): string[] => [p?.thumbnailPath, p?.proxyPath].filter((x): x is string => typeof x === "string");
+
+/**
+ * Deletes derivative objects of this file, EXCEPT any the file record references right now (read fresh). Callers only pass outputs of claims that
+ * can no longer be published (superseded, failed, gone, expired), so nothing can start referencing them between the read and the delete.
+ * Returns how many objects were eligible for deletion.
+ */
+async function deleteUnpublished(fileId: string, paths: string[]): Promise<number> {
+  if (!paths.length) return 0;
+  const snap = await fileRef(fileId).get();
+  const keep = new Set(snap.exists ? publishedPaths(snap.data()?.processing) : []);
+  const doomed = paths.filter((x) => !keep.has(x));
+  await Promise.all(doomed.map((x) => adminStorage().file(x).delete({ ignoreNotFound: true }).catch(() => undefined)));
+  return doomed.length;
 }
 
 /**
@@ -78,7 +109,7 @@ async function cleanupClaim(fileId: string, claimId: string, opts: { removeOutpu
   const snap = await claimRef(claimId).get();
   const c = snap.data();
   if (!snap.exists || !c || c.fileId !== fileId) return;
-  if (opts.removeOutputs) await deleteOutputs({ thumbPath: c.thumbPath, proxyPath: c.proxyPath });
+  if (opts.removeOutputs) await deleteUnpublished(fileId, [c.thumbPath, c.proxyPath]);
   if (opts.forget) await claimRef(claimId).delete().catch(() => undefined);
 }
 
@@ -103,20 +134,19 @@ export async function claimForProcessing(fileId: string): Promise<JobResult> {
       return { skip: "too many attempts" } as const;
     }
     const outputs = claimOutputs(base, claimId);
-    tx.update(ref, { processing: { status: "processing", attempts, claimId, leaseUntil: now + JOB_LIMITS.leaseMs, startedAt: now, finishedAt: null, updatedAt: now, error: null } });
+    // the PUBLISHED result (if any) stays exactly as it is — and keeps being played — until this claim completes
+    tx.update(ref, { processing: { ...publishedFields(p), status: "processing", attempts, claimId, leaseUntil: now + JOB_LIMITS.leaseMs, startedAt: now, finishedAt: null, updatedAt: now, error: null } });
     // server-only record of exactly what this claim may produce (survives the file record, so outputs can always be found and cleaned).
     // Deliberately NO TTL field: a record may only disappear through complete / fail / reconcile, never before its outputs were dealt with.
     tx.set(claimRef(claimId), { fileId, base, ...outputs, createdAt: now });
-    // outputs an EARLIER claim published for this file are replaced by this claim's (playback uses the original until this one is ready)
-    const previousPublished = [p?.thumbnailPath, p?.proxyPath].filter((x): x is string => typeof x === "string" && x.startsWith(`${base}derived/`));
-    return { storagePath: file.storagePath as string, outputs, attempts, previousPublished, previousClaimId: typeof p?.claimId === "string" ? (p.claimId as string) : null };
+    const previousClaimId = typeof p?.claimId === "string" && p.claimId !== p.publishedClaimId ? (p.claimId as string) : null;
+    return { storagePath: file.storagePath as string, outputs, attempts, previousClaimId };
   });
   // housekeeping never blocks or fails a claim
   await reconcileStaleClaims().catch((err) => console.error("[video-processing] reconcile failed:", err instanceof Error ? err.message : err));
   if ("skip" in out) return { status: 200, body: { skip: out.skip } };
-  // the claim this one superseded (a crashed/expired worker) can never publish: drop its outputs now (record kept until reconcile)
+  // the claim this one superseded (a crashed/expired worker) can never publish: drop its UNPUBLISHED outputs now (record kept until reconcile)
   if (out.previousClaimId) await cleanupClaim(fileId, out.previousClaimId, { removeOutputs: true, forget: false });
-  await Promise.all(out.previousPublished.map((p) => adminStorage().file(p).delete({ ignoreNotFound: true }).catch(() => undefined)));
   try {
     const expires = Date.now() + JOB_LIMITS.signedUrlTtlMs;
     const bucket = adminStorage();
@@ -128,7 +158,8 @@ export async function claimForProcessing(fileId: string): Promise<JobResult> {
     return { status: 200, body: { claimId, attempts: out.attempts, sourceUrl, thumbUploadUrl, proxyUploadUrl } };
   } catch (err) {
     // could not hand out URLs: release the claim as a (retryable) failure instead of holding a lease nobody can use
-    await fileRef(fileId).update({ processing: { status: "failed", attempts: out.attempts, claimId, error: "Processing couldn't start.", leaseUntil: null, startedAt: null, finishedAt: Date.now(), updatedAt: Date.now() } }).catch(() => undefined);
+    const t = Date.now(); // field paths: the published result is left untouched
+    await fileRef(fileId).update({ "processing.status": "failed", "processing.error": "Processing couldn't start.", "processing.leaseUntil": null, "processing.startedAt": null, "processing.finishedAt": t, "processing.updatedAt": t }).catch(() => undefined);
     await cleanupClaim(fileId, claimId, { removeOutputs: false, forget: true });
     console.error("[video-processing] signing failed:", err instanceof Error ? err.message : err);
     return { status: 503, body: { error: "Couldn't start processing." } };
@@ -216,25 +247,29 @@ export async function completeProcessing(fileId: string, claimId: string, body: 
     generated ? bucket.file(outputs.proxyPath).getMetadata().then(([m]) => m).catch(() => null) : Promise.resolve(null),
   ]);
   if (!thumbMeta || Number(thumbMeta.size) <= 0 || (generated && (!proxyMeta || Number(proxyMeta.size) <= 0))) return { status: 400, body: { error: "derivatives missing" } };
-  if (!generated) await bucket.file(outputs.proxyPath).delete({ ignoreNotFound: true }).catch(() => undefined);
+  if (!generated) await deleteUnpublished(fileId, [outputs.proxyPath]);
 
   const r = await withCurrentClaim(fileId, claimId, (tx, file, p) => {
     const now = Date.now();
+    const next = { thumbnailPath: outputs.thumbPath, proxyPath: generated ? outputs.proxyPath : null };
+    // the objects the PREVIOUS published result referenced and this one doesn't. Scheduled for deletion IN this transaction (so nothing is lost
+    // if we crash right after), executed by reconciliation once tickets issued before the swap have expired.
+    const replacedPaths = publishedPaths(p).filter((x) => x !== next.thumbnailPath && x !== next.proxyPath);
     const update: Record<string, unknown> = {
       processing: {
         status: "ready", attempts: p.attempts ?? 1, claimId, leaseUntil: null, startedAt: p.startedAt ?? null, finishedAt: now, updatedAt: now, error: null,
-        metadata, thumbnailPath: outputs.thumbPath,
-        proxyPath: generated ? outputs.proxyPath : null, proxyContentType: generated ? "video/mp4" : null, proxyBytes: generated ? Number(proxyMeta!.size) : null,
-        proxySkipped: skipped ? PROXY_SKIP_REASONS[skipped] : null,
+        metadata, ...next, proxyContentType: generated ? "video/mp4" : null, proxyBytes: generated ? Number(proxyMeta!.size) : null,
+        proxySkipped: skipped ? PROXY_SKIP_REASONS[skipped] : null, publishedClaimId: claimId, publishedAt: now,
       },
     };
     if (file.durationSeconds == null) update.durationSeconds = metadata.durationSeconds;
     tx.update(fileRef(fileId), update);
+    tx.delete(claimRef(claimId)); // published: the file record now references these outputs
+    if (replacedPaths.length) tx.set(cleanupRef(claimId), { fileId, paths: replacedPaths, publishedAt: now, cleanupAfter: now + JOB_LIMITS.replacedGraceMs });
   }, (p) => p.status === "ready");
   if (r === "gone") return gone(fileId, claimId);
   if (r === "settled") return settled;
   if (r === "stale") return stale(fileId, claimId);
-  await cleanupClaim(fileId, claimId, { removeOutputs: false, forget: true }); // published: the record now references these outputs
   return { status: 200, body: { ok: true, already: r === "already" } };
 }
 
@@ -243,20 +278,22 @@ export async function failProcessing(fileId: string, claimId: string, code: unkn
   if (!f) return { status: 400, body: { error: "unknown failure code" } };
   const r = await withCurrentClaim(fileId, claimId, (tx, _file, p) => {
     const now = Date.now();
-    tx.update(fileRef(fileId), { processing: { status: f.status, attempts: p.attempts ?? 1, claimId, error: f.message, leaseUntil: null, startedAt: null, finishedAt: now, updatedAt: now } });
+    // field paths: a previously PUBLISHED result (and its objects) stays as it is and keeps being played
+    tx.update(fileRef(fileId), { "processing.status": f.status, "processing.attempts": p.attempts ?? 1, "processing.error": f.message, "processing.leaseUntil": null, "processing.startedAt": null, "processing.finishedAt": now, "processing.updatedAt": now });
   }, (p) => p.status === f.status);
   if (r === "gone") return gone(fileId, claimId);
   if (r === "settled") return settled;
   if (r === "stale") return stale(fileId, claimId);
-  await cleanupClaim(fileId, claimId, { removeOutputs: true, forget: true }); // a failed/unsupported file keeps no partial outputs
+  await cleanupClaim(fileId, claimId, { removeOutputs: true, forget: true }); // this claim's partial outputs go; published ones are never touched
   return { status: 200, body: { ok: true, status: f.status, already: r === "already" } };
 }
 
 /**
  * Reconciliation (the crash-after-upload safety net). A claim older than reconcileAfterMs can no longer write (its URLs expired), so:
- *   file gone / claim superseded / claim failed       -> delete its outputs, forget it
- *   claim published (file ready with THIS claim)      -> keep outputs, forget it
- *   claim still "processing" (worker died mid-run)    -> mark the file failed (retryable), delete outputs, forget it
+ *   file gone / claim superseded / claim failed       -> delete its outputs (never a currently referenced object), forget it
+ *   claim published (publishedClaimId == this claim)  -> keep its outputs, forget it
+ * and, separately, replaced published objects whose grace period is over (processing_cleanups) -> deleted (never a currently referenced object).
+ *   claim still "processing" (worker died mid-run)    -> mark the file failed (retryable; the published result is kept), delete its outputs, forget it
  */
 let lastSweep = 0;
 /** Fire-and-forget sweep from the backend's own processing paths (upload finalize / retry), at most every 10 minutes per instance. Never throws. */
@@ -266,7 +303,7 @@ export function maybeReconcile(now = Date.now()) {
   void reconcileStaleClaims(now).catch((err) => console.error("[video-processing] reconcile failed:", err instanceof Error ? err.message : err));
 }
 
-export async function reconcileStaleClaims(now = Date.now(), limit = JOB_LIMITS.reconcileBatch): Promise<{ examined: number; deletedOutputs: number; markedFailed: number }> {
+export async function reconcileStaleClaims(now = Date.now(), limit = JOB_LIMITS.reconcileBatch): Promise<{ examined: number; deletedOutputs: number; markedFailed: number; replacedDeleted: number }> {
   const snap = await adminDb().collection("processing_claims").where("createdAt", "<", now - JOB_LIMITS.reconcileAfterMs).limit(limit).get();
   let deletedOutputs = 0, markedFailed = 0;
   for (const d of snap.docs) {
@@ -275,7 +312,7 @@ export async function reconcileStaleClaims(now = Date.now(), limit = JOB_LIMITS.
     const fs = await fileRef(c.fileId).get();
     const file = fs.data();
     const current = fs.exists && file && fileFolder(c.fileId, file) === c.base ? (file.processing ?? {}) : null;
-    if (current && current.claimId === claimId && current.status === "ready") {
+    if (current && (current.publishedClaimId === claimId || (current.claimId === claimId && current.status === "ready"))) {
       await d.ref.delete().catch(() => undefined);
       continue;
     }
@@ -284,14 +321,21 @@ export async function reconcileStaleClaims(now = Date.now(), limit = JOB_LIMITS.
         const s2 = await tx.get(fileRef(c.fileId));
         const p2 = s2.data()?.processing ?? {};
         if (p2.claimId !== claimId || p2.status !== "processing") return false;
-        tx.update(fileRef(c.fileId), { processing: { ...p2, status: "failed", error: "Processing stopped unexpectedly.", leaseUntil: null, finishedAt: now, updatedAt: now } });
+        tx.update(fileRef(c.fileId), { "processing.status": "failed", "processing.error": "Processing stopped unexpectedly.", "processing.leaseUntil": null, "processing.finishedAt": now, "processing.updatedAt": now });
         return true;
       });
       if (changed) markedFailed++;
     }
-    await deleteOutputs({ thumbPath: c.thumbPath, proxyPath: c.proxyPath });
-    deletedOutputs++;
+    deletedOutputs += await deleteUnpublished(c.fileId, [c.thumbPath, c.proxyPath].filter((x): x is string => typeof x === "string"));
     await d.ref.delete().catch(() => undefined);
   }
-  return { examined: snap.size, deletedOutputs, markedFailed };
+  // replaced published objects, once no ticket issued before their replacement can still use them
+  let replacedDeleted = 0;
+  const due = await adminDb().collection("processing_cleanups").where("cleanupAfter", "<=", now).limit(limit).get();
+  for (const d of due.docs) {
+    const c = d.data() as { fileId?: unknown; paths?: unknown };
+    if (typeof c.fileId === "string" && Array.isArray(c.paths)) replacedDeleted += await deleteUnpublished(c.fileId, c.paths.filter((x): x is string => typeof x === "string"));
+    await d.ref.delete().catch(() => undefined);
+  }
+  return { examined: snap.size, deletedOutputs, markedFailed, replacedDeleted };
 }

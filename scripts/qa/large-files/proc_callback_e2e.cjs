@@ -168,8 +168,66 @@ const API = `${BASE}/api/internal/video-processing`;
   check("RECONCILE: idempotent — a second pass changes nothing for these files", [again.status, (await proc(H.id)).status, (await proc(E.id)).status, await exists(pub.thumb)], [200, "failed", "ready", true]);
   check("RECONCILE: a file failed by reconciliation can be claimed again (attempt 2, fresh folder)", await (async () => { const c = (await raw("claim", { fileId: H.id })).body; return [!!c.claimId && c.claimId !== h1.claimId, (await proc(H.id)).attempts]; })(), [true, 2]);
 
+
+  // ---- I. a PUBLISHED result survives reprocessing until a NEW result is published (atomic swap); old objects outlive open playback tickets
+  const R = await seed(W, P);
+  const refsOk = async (id) => { const p = await proc(id); const ps = [p?.thumbnailPath, p?.proxyPath].filter(Boolean); return ps.length === 2 && (await Promise.all(ps.map(exists))).every(Boolean); };
+  const ticket = async (id) => (await post(T, "/api/files/preview", { workspaceId: W, fileId: id })).body;
+  const stream = async (tk) => { const s = await fetch(`${BASE}/api/files/preview?t=${tk}`, { headers: { Range: "bytes=0-99" } }); return { status: s.status, bytes: Buffer.from(await s.arrayBuffer()) }; };
+  const play = async (id) => { const t = await ticket(id); return `${t.variant}:${(await stream(t.ticket)).status}`; };
+  const r1 = (await raw("claim", { fileId: R.id })).body;
+  await putJpg(r1.thumbUploadUrl); await putMp4(r1.proxyUploadUrl);
+  await raw("complete", { fileId: R.id, claimId: r1.claimId, metadata: goodMeta, proxy: { generated: true } });
+  const v1 = outs(R, r1.claimId), v1md5 = [await md5(v1.thumb), await md5(v1.proxy)];
+  // watch the published reference for the whole section: it must point at existing objects at EVERY sample
+  let watchOn = true, watchSamples = 0, watchBroken = 0;
+  const watcher = (async () => { while (watchOn) { watchSamples++; if (!(await refsOk(R.id))) watchBroken++; } })();
+  check("PUBLISH (setup): run 1 published (publishedClaimId = run 1), its proxy plays", [(await proc(R.id)).status, (await proc(R.id)).publishedClaimId, (await proc(R.id)).proxyPath, await play(R.id)], ["ready", r1.claimId, v1.proxy, "proxy:206"]);
+  await db.doc(`files/${R.id}`).update({ "processing.status": "queued", "processing.attempts": 0, "processing.leaseUntil": null }); // a reprocess request, as the retry route makes it (attempts reset, published fields kept)
+  const r2 = (await raw("claim", { fileId: R.id })).body;
+  const q2 = await proc(R.id);
+  check("REPROCESS: a new claim starts while run 1's result stays published, present, byte-identical and playable", [!!r2.claimId, q2.status, q2.claimId === r2.claimId, q2.publishedClaimId, q2.thumbnailPath, q2.proxyPath, await refsOk(R.id), [await md5(v1.thumb), await md5(v1.proxy)], await play(R.id)], [true, "processing", true, r1.claimId, v1.thumb, v1.proxy, true, v1md5, "proxy:206"]);
+  await putJpg(r2.thumbUploadUrl);
+  const fR2 = await raw("fail", { fileId: R.id, claimId: r2.claimId, code: "error" });
+  const q3 = await proc(R.id);
+  check("NEW RUN FAILS while old outputs exist: failed + fixed message; run 2's partial output deleted; run 1's result still published, present, playable", [fR2.status, q3.status, q3.error, await exists(outs(R, r2.claimId).thumb), q3.publishedClaimId, q3.proxyPath, await refsOk(R.id), await play(R.id)], [200, "failed", "Processing failed.", false, r1.claimId, v1.proxy, true, "proxy:206"]);
+  const r3 = (await raw("claim", { fileId: R.id })).body; // retry: run 3 ...
+  await putJpg(r3.thumbUploadUrl); await putMp4(r3.proxyUploadUrl);
+  await db.doc(`files/${R.id}`).update({ "processing.leaseUntil": Date.now() - 60_000 }); // ... hangs; its lease lapses
+  const r4 = (await raw("claim", { fileId: R.id })).body; // run 4 takes over
+  check("SUPERSEDED run 3: its outputs deleted at takeover; run 1 still published + present", [await exists(outs(R, r3.claimId).thumb), await exists(outs(R, r3.claimId).proxy), (await proc(R.id)).publishedClaimId, await refsOk(R.id)], [false, false, r1.claimId, true]);
+  await putJpg(r4.thumbUploadUrl); await putMp4(r4.proxyUploadUrl);
+  const oldTicket = await ticket(R.id); // a viewer opened the video BEFORE the swap (ticket pinned to run 1's proxy)
+  check("BEFORE run 4 completes: run 1's objects are still there and still referenced", [await exists(v1.thumb), await exists(v1.proxy), (await proc(R.id)).proxyPath, oldTicket.variant], [true, true, v1.proxy, "proxy"]);
+  const cR4 = await raw("complete", { fileId: R.id, claimId: r4.claimId, metadata: goodMeta, proxy: { generated: true } });
+  const v4 = outs(R, r4.claimId), q4 = await proc(R.id), v4md5 = await md5(v4.proxy);
+  const cl4 = (await db.doc(`processing_cleanups/${r4.claimId}`).get()).data();
+  check("SWAP: run 4 published atomically (thumb + proxy + publishedClaimId switch together); claim record gone", [cR4.status, q4.status, q4.publishedClaimId, q4.thumbnailPath, q4.proxyPath, await refsOk(R.id), (await claimDoc(r4.claimId).get()).exists], [200, "ready", r4.claimId, v4.thumb, v4.proxy, true, false]);
+  check("OLD OUTPUTS after the swap: kept for the playback-ticket lifetime, scheduled (in the same transaction) for deletion", [await exists(v1.thumb), await exists(v1.proxy), JSON.stringify([...cl4.paths].sort()) === JSON.stringify([v1.proxy, v1.thumb].sort()), cl4.cleanupAfter - cl4.publishedAt], [true, true, true, 4 * 3600 * 1000]);
+  const [v1Head] = await bucket.file(v1.proxy).download({ start: 0, end: 99 });
+  const oldPlay = await stream(oldTicket.ticket), newPlay = await stream((await ticket(R.id)).ticket);
+  const [v4Head] = await bucket.file(v4.proxy).download({ start: 0, end: 99 });
+  check("NO BROKEN PLAYBACK: a ticket issued before the swap still streams run 1's proxy; a new ticket streams run 4's", [oldPlay.status, oldPlay.bytes.equals(v1Head), newPlay.status, newPlay.bytes.equals(v4Head)], [206, true, 206, true]);
+  // late callbacks AFTER the swap: the superseded run 3 and the previously published run 1
+  const late3 = await putJpg(r3.thumbUploadUrl);
+  const c3 = await raw("complete", { fileId: R.id, claimId: r3.claimId, metadata: goodMeta, proxy: { skipped: "small" } });
+  const hb1 = await raw("heartbeat", { fileId: R.id, claimId: r1.claimId });
+  const fl1 = await raw("fail", { fileId: R.id, claimId: r1.claimId, code: "error" });
+  check("LATE CALLBACKS after the swap (superseded run 3 complete, old run 1 heartbeat/fail) -> 409; run 4 stays published byte-identical; run 3's stray upload removed", [late3, c3.status, hb1.status, fl1.status, (await proc(R.id)).publishedClaimId, (await proc(R.id)).status, await md5(v4.proxy) === v4md5, await exists(outs(R, r3.claimId).thumb), await refsOk(R.id)], [200, 409, 409, 409, r4.claimId, "ready", true, false, true]);
+  check("…and run 1's objects are still kept (grace period not over)", [await exists(v1.thumb), await exists(v1.proxy)], [true, true]);
+  const early = await raw("reconcile", {});
+  check("RECONCILE before the grace period ends: replaced objects kept", [early.status, await exists(v1.proxy), (await db.doc(`processing_cleanups/${r4.claimId}`).get()).exists], [200, true, true]);
+  await db.doc(`processing_cleanups/${r4.claimId}`).update({ cleanupAfter: Date.now() - 1000 }); // as if 4 h had passed
+  const after = await raw("reconcile", {});
+  check("RECONCILE after the grace period: ONLY run 1's replaced objects deleted; run 4 published + present + playable; schedule removed", [after.body.replacedDeleted >= 2, await exists(v1.thumb), await exists(v1.proxy), await refsOk(R.id), await play(R.id), (await db.doc(`processing_cleanups/${r4.claimId}`).get()).exists, (await bucket.getFiles({ prefix: `${R.base}derived/` }))[0].length], [true, false, false, true, "proxy:206", false, 2]);
+  check("…a pre-swap ticket AFTER its proxy was finally deleted -> 404 (the player then falls back to the original), the new ticket keeps working", [(await stream(oldTicket.ticket)).status, await play(R.id)], [404, "proxy:206"]);
+  watchOn = false; await watcher;
+  check("NO BROKEN PUBLISHED REFERENCE at any sampled moment of section I (record -> both objects exist)", [watchSamples > 20, watchBroken], [true, 0]);
+  check("a schedule can never delete a CURRENTLY referenced object (re-checked at deletion time)", await (async () => { await db.doc(`processing_cleanups/qa-guard-${R.id}`).set({ fileId: R.id, paths: [v4.thumb, v4.proxy], publishedAt: 0, cleanupAfter: 0 }); await raw("reconcile", {}); return [await exists(v4.thumb), await exists(v4.proxy), (await db.doc(`processing_cleanups/qa-guard-${R.id}`).get()).exists]; })(), [true, true, false]);
+
   // cleanup: claim records for our files, fixtures, workspaces
-  for (const d of (await db.collection("processing_claims").get()).docs) if ([A, B, X, S, D, E, H].some((f) => f.id === d.data().fileId)) await d.ref.delete();
+  for (const d of (await db.collection("processing_claims").get()).docs) if ([A, B, X, S, D, E, H, R].some((f) => f.id === d.data().fileId)) await d.ref.delete();
+  for (const d of (await db.collection("processing_cleanups").get()).docs) if ([A, B, X, S, D, E, H, R].some((f) => f.id === d.data().fileId)) await d.ref.delete();
   fs.rmSync(tmp, { recursive: true, force: true });
   console.log(state.failed ? `\n${state.failed} FAILED` : "\nALL PASSED");
   await purge(); process.exit(state.failed ? 1 : 0);

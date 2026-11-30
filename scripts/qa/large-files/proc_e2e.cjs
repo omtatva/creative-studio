@@ -17,7 +17,9 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   const C = await import(pathToFileURL(path.resolve(__dirname, "../../../workers/video-processor/src/callbacks.mjs")).href);
   // the worker talks ONLY to the backend API (Google-signed ID token; locally minted from the test key — the production job uses the metadata server)
   const keyFile = path.resolve(__dirname, "../../..", require("./qalib.cjs").env.FIREBASE_SERVICE_ACCOUNT_PATH);
-  const api = C.makeApi({ baseUrl: `${BASE}/api/internal/video-processing`, getToken: C.idTokenSource(process.env.QA_PROCESSOR_AUDIENCE || "feedo-local-processor-test", { keyFile }) });
+  const getToken = C.idTokenSource(process.env.QA_PROCESSOR_AUDIENCE || "feedo-local-processor-test", { keyFile });
+  const api = C.makeApi({ baseUrl: `${BASE}/api/internal/video-processing`, getToken });
+  const reconcile = async () => (await fetch(`${BASE}/api/internal/video-processing/reconcile`, { method: "POST", headers: { Authorization: `Bearer ${await getToken()}`, "Content-Type": "application/json" }, body: "{}" })).json();
   const work = (fileId, extra = {}) => P.processFile({ api, upload: C.uploadToSignedUrl, fileId, ffmpeg: FFMPEG, ffprobe: FFPROBE, ...extra });
   const owner = await mkUser("owner"), viewer = await mkUser("viewer");
   const { W, P: PR } = await mkWorkspace("proc", owner);
@@ -98,10 +100,25 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     const again = await work(up.fileId);
     const objectsAfter = (await bucket.getFiles({ prefix: base })).flat().filter((f) => f && f.name).map((f) => f.name).sort();
     check("IDEMPOTENT: processing a READY file again is a no-op (skipped) and creates no extra objects", [again.outcome, JSON.stringify(objectsBefore) === JSON.stringify(objectsAfter)], ["skipped", true]);
-    // concurrent workers: only one may hold the claim
+    // REPROCESS a file that already has PUBLISHED outputs, with two concurrent workers: only one may hold the claim, and the published reference
+    // must stay valid (object present) at every moment — sampled continuously while the real worker runs and publishes.
+    const pubBefore = (await db.doc(`files/${up.fileId}`).get()).data().processing;
     await db.doc(`files/${up.fileId}`).update({ "processing.status": "failed", "processing.attempts": 0 });
+    let watching = true, samples = 0, broken = 0;
+    const refsValid = async () => { const q = (await db.doc(`files/${up.fileId}`).get()).data().processing; const ps = [q.thumbnailPath, q.proxyPath].filter(Boolean); return ps.length === 2 && (await Promise.all(ps.map((x) => bucket.file(x).exists().then(([e]) => e)))).every(Boolean); };
+    const watcher = (async () => { while (watching) { samples++; if (!(await refsValid())) broken++; } })();
     const [r1, r2] = await Promise.all([work(up.fileId), work(up.fileId)]);
-    check("CONCURRENT workers: exactly one processes, the other is skipped; result ready; still ONE proxy + ONE thumb", [[r1.outcome, r2.outcome].sort(), (await db.doc(`files/${up.fileId}`).get()).data().processing.status, (await bucket.getFiles({ prefix: `${base}derived/` }))[0].length], [["ready", "skipped"], "ready", 2]);
+    watching = false; await watcher;
+    const pubAfter = (await db.doc(`files/${up.fileId}`).get()).data().processing;
+    const derivedNow = (await bucket.getFiles({ prefix: `${base}derived/` }))[0].map((f) => f.name);
+    const cl = (await db.doc(`processing_cleanups/${pubAfter.publishedClaimId}`).get()).data();
+    check("CONCURRENT workers: exactly one processes, the other is skipped; ready with a NEW published run", [[r1.outcome, r2.outcome].sort(), pubAfter.status, !!pubBefore.publishedClaimId && pubAfter.publishedClaimId !== pubBefore.publishedClaimId], [["ready", "skipped"], "ready", true]);
+    check("REPROCESS: the published thumbnail + proxy were referenced AND present at every sample during the whole run", [samples > 3, broken], [true, 0]);
+    check("REPROCESS: old outputs kept (grace for open playback tickets) and scheduled for deletion; exactly ONE new thumb + proxy", [derivedNow.length, derivedNow.includes(pubBefore.proxyPath), derivedNow.includes(pubAfter.proxyPath), JSON.stringify([...cl.paths].sort()) === JSON.stringify([pubBefore.thumbnailPath, pubBefore.proxyPath].sort()), cl.cleanupAfter - cl.publishedAt], [4, true, true, true, 4 * 3600 * 1000]);
+    await db.doc(`processing_cleanups/${pubAfter.publishedClaimId}`).update({ cleanupAfter: Date.now() - 1000 }); // as if the grace period had passed
+    const rc = await reconcile();
+    const derivedAfter = (await bucket.getFiles({ prefix: `${base}derived/` }))[0].map((f) => f.name).sort();
+    check("after the grace period: reconcile deletes ONLY the replaced objects; ONE thumb + ONE proxy left, exactly the published ones", [rc.replacedDeleted >= 2, JSON.stringify(derivedAfter) === JSON.stringify([pubAfter.proxyPath, pubAfter.thumbnailPath].sort()), (await db.doc(`processing_cleanups/${pubAfter.publishedClaimId}`).get()).exists, (await post(T, "/api/files/preview", { workspaceId: W, fileId: up.fileId })).body.variant], [true, true, false, "proxy"]);
 
     // ---- authorization of retry
     check("a project VIEWER cannot trigger a processing retry (403)", (await post(TV, "/api/files/processing", { workspaceId: W, fileId: up.fileId, action: "retry" })).status, 403);

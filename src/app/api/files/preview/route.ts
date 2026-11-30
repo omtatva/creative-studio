@@ -9,12 +9,23 @@ import { expireAt, PREVIEW_TICKET_TTL_MS } from "@/lib/server/ttl";
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
-/** The verified playback proxy of a video, if one exists and is allowed here — otherwise null (play the original). Always inside the file's own derived/ folder. */
+/**
+ * The PUBLISHED playback proxy of a video, if one exists and is allowed here — otherwise null (play the original). Always inside the file's own derived/
+ * folder. `proxyPath` is only ever set by a successful processing run (duration verified) and stays published while a later run is queued, running or
+ * failed, so it is used regardless of the current processing status.
+ */
 function playbackProxyPath(file: FirebaseFirestore.DocumentData, fileId: string, workspaceId: string, forceOriginal: boolean): string | null {
   if (forceOriginal || file.assetType !== "video") return null;
   const p = file.processing as { status?: string; proxyPath?: string | null } | undefined;
-  if (p?.status !== "ready" || typeof p.proxyPath !== "string") return null;
+  if (typeof p?.proxyPath !== "string") return null;
   return p.proxyPath.startsWith(`workspaces/${workspaceId}/projects/${file.projectId}/files/${fileId}/derived/`) ? p.proxyPath : null;
+}
+
+/** files/{fileId}/derived/{claimId}/proxy-720p.mp4 of THIS file (current or replaced-but-still-kept proxy). */
+function isOwnProxyPath(path: string, fileId: string, workspaceId: string, projectId: unknown): boolean {
+  if (typeof projectId !== "string") return false;
+  const prefix = `workspaces/${workspaceId}/projects/${projectId}/files/${fileId}/derived/`;
+  return path.startsWith(prefix) && /^[a-f0-9]{32}\/proxy-720p\.mp4$/.test(path.slice(prefix.length));
 }
 
 /**
@@ -113,7 +124,9 @@ export async function GET(request: NextRequest) {
   ]);
   const file = fileSnap.data();
   if (!access.canRead) return fail(403, "PROJECT_ACCESS_DENIED", "You don't have access to this file.");
-  const servesProxy = !!file && ticket.storagePath !== file.storagePath && ticket.storagePath === playbackProxyPath(file, ticket.fileId, ticket.workspaceId, false);
+  // A proxy ticket stays valid after a NEWER processing result is published: the replaced proxy is kept for the ticket lifetime
+  // (processing_cleanups grace), so open players keep working. Tickets are server-issued; this only accepts THIS file's own proxy objects.
+  const servesProxy = !!file && ticket.storagePath !== file.storagePath && file.assetType === "video" && isOwnProxyPath(ticket.storagePath, ticket.fileId, ticket.workspaceId, file.projectId);
   if (!fileSnap.exists || !file || file.projectId !== ticket.projectId || file.workspaceId !== ticket.workspaceId || (file.storagePath !== ticket.storagePath && !servesProxy)) {
     return fail(404, "FILE_NOT_FOUND", "This file is no longer available.");
   }
