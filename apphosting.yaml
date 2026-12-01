@@ -32,3 +32,8 @@ env:
   - variable: VIDEO_PROCESSOR_AUDIENCE
     value: https://otdfeedo.omtatvadigitals.com/api/internal/video-processing
     availability: [RUNTIME]
+  # Multipart uploads (parallel, resumable, direct to GCS). "1" = on, anything else = off. BUILD is required: the browser
+  # bundle reads NEXT_PUBLIC_* at build time. Rollback: set "0" and push, or roll back the rollout in the console.
+  - variable: NEXT_PUBLIC_MULTIPART_UPLOADS
+    value: "1"
+    availability: [BUILD, RUNTIME]
