@@ -1,5 +1,6 @@
 "use client";
 
+import { useMemo } from "react";
 import { Activity } from "lucide-react";
 import { EmptyState } from "@/components/ui/EmptyState";
 import { useWorkspaceActivity } from "@/hooks/useWorkspaceActivity";
@@ -7,6 +8,10 @@ import { timeAgo } from "@/lib/utils/date";
 
 interface ActivityFeedProps {
   take?: number;
+  /** Show at most this many rows (after filtering) — e.g. a short list on the project Overview. */
+  limit?: number;
+  /** Narrows to entries about ANY of these targets — a project's activity is logged against the project, its files and its tasks. */
+  filterTargetIds?: string[];
   filterTargetId?: string; // narrows to entries about one target (e.g. a project) — used by the project's own Activity tab
 }
 
@@ -18,9 +23,11 @@ interface ActivityFeedProps {
  * Logs"). Used by /activity, the dashboard's Recent Activity card,
  * and a project's own Activity tab.
  */
-export function ActivityFeed({ take = 20, filterTargetId }: ActivityFeedProps) {
+export function ActivityFeed({ take = 20, filterTargetId, filterTargetIds, limit }: ActivityFeedProps) {
   const { entries, isLoading } = useWorkspaceActivity(take);
-  const visible = filterTargetId ? entries.filter((e) => e.targetId === filterTargetId) : entries;
+  const targetSet = useMemo(() => (filterTargetIds ? new Set(filterTargetIds) : null), [filterTargetIds]);
+  const filtered = targetSet ? entries.filter((e) => targetSet.has(e.targetId)) : filterTargetId ? entries.filter((e) => e.targetId === filterTargetId) : entries;
+  const visible = limit ? filtered.slice(0, limit) : filtered;
 
   if (!isLoading && visible.length === 0) {
     return (
