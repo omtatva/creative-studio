@@ -22,3 +22,13 @@ runConfig:
   # See https://firebase.google.com/docs/app-hosting/configure#secret-parameters
   # - variable: MY_SECRET
   #   secret: mySecretRef
+
+# Video processing (backend-mediated, Option 1): enables ONLY the authenticated internal callback routes
+# /api/internal/video-processing/*. VIDEO_PROCESSOR_JOB stays unset, so uploads are not queued and no job is started.
+env:
+  - variable: VIDEO_PROCESSOR_CALLER
+    value: feedo-video-processor@creative-studio-176c0.iam.gserviceaccount.com
+    availability: [RUNTIME]
+  - variable: VIDEO_PROCESSOR_AUDIENCE
+    value: https://otdfeedo.omtatvadigitals.com/api/internal/video-processing
+    availability: [RUNTIME]
