@@ -7,3 +7,9 @@ build
 *.log
 .DS_Store
 .firebase
+
+# Local artifacts that must never be committed (2026-12-01: a 256 MB image export and local tool settings were committed by accident)
+*.tar
+.claude/settings.local.json
+scripts/qa/large-files/store_h/
+scripts/qa/large-files/job_test_snapshot.json
