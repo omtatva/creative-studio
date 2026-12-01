@@ -1,4 +1,5 @@
 import type { EnginePersistence, PersistedUpload } from "@/lib/uploads/multipartEngine";
+import type { ReadableFileHandle } from "@/lib/uploads/fileHandles";
 
 /**
  * Survives a page refresh / browser restart: which multipart uploads were in flight and which parts are done, kept in IndexedDB.
@@ -7,6 +8,8 @@ import type { EnginePersistence, PersistedUpload } from "@/lib/uploads/multipart
  * stores a Firebase token, a signed URL or any credential, and never the file's bytes. The browser loses its File object on refresh, so a restored upload
  * waits for the user to pick the file again (checked against the stored name/size/mtime/content hashes); the SERVER is asked which parts it already holds,
  * and only the missing parts are sent.
+ * Chrome/Edge: when the file came with a FileSystemFileHandle (see fileHandles.ts) that handle is kept too, so after a refresh the person only has to
+ * click "Allow" instead of finding the file again. A handle is a read-permission token for that one file on this device; it is never sent anywhere.
  */
 
 export interface StoredUpload extends PersistedUpload {
@@ -14,6 +17,7 @@ export interface StoredUpload extends PersistedUpload {
   workspaceName: string;
   stageId: string | null;
   newVersionOfId: string | null;
+  fileHandle?: ReadableFileHandle | null;
 }
 
 const DB_NAME = "feedo-uploads";
@@ -53,7 +57,9 @@ function run<T>(mode: IDBTransactionMode, fn: (store: IDBObjectStore) => IDBRequ
 
 export const uploadPersistence = {
   save: async (record: StoredUpload): Promise<void> => {
-    await run("readwrite", (s) => s.put(record));
+    const saved = await run("readwrite", (s) => s.put(record));
+    // a browser that can't store the handle must not lose the rest of the record
+    if (saved === null && record.fileHandle) await run("readwrite", (s) => s.put({ ...record, fileHandle: null }));
   },
   remove: async (sessionId: string): Promise<void> => {
     await run("readwrite", (s) => s.delete(sessionId));
@@ -68,7 +74,7 @@ export const uploadPersistence = {
 };
 
 /** An EnginePersistence bound to the extra context the engine itself doesn't know. */
-export function persistenceFor(ctx: { userId: string; workspaceName: string; stageId: string | null; newVersionOfId: string | null }): EnginePersistence {
+export function persistenceFor(ctx: { userId: string; workspaceName: string; stageId: string | null; newVersionOfId: string | null; fileHandle?: ReadableFileHandle | null }): EnginePersistence {
   return {
     save: (record) => uploadPersistence.save({ ...record, ...ctx }),
     remove: (sessionId) => uploadPersistence.remove(sessionId),

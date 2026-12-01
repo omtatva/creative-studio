@@ -1,11 +1,12 @@
 "use client";
 
-import { useRef } from "react";
+import { useRef, useState } from "react";
 import { AlertCircle, Ban, CheckCircle2, FileUp, Loader2, Pause, Play, RotateCcw, X } from "lucide-react";
 import { FileTypeIcon } from "@/components/files/FileTypeIcon";
 import { useUploads } from "@/contexts/UploadContext";
 import type { UploadItem } from "@/lib/uploads/uploadStore";
 import { formatBytes } from "@/lib/utils/fileFormat";
+import { pickFilesWithHandles, reopenFromHandle } from "@/lib/uploads/fileHandles";
 
 export const formatSpeed = (bps: number) => (bps >= 1024 * 1024 ? `${(bps / (1024 * 1024)).toFixed(1)} MB/s` : `${Math.round(bps / 1024)} KB/s`);
 export function formatEta(seconds: number): string {
@@ -29,7 +30,8 @@ export function uploadStatusLine(item: UploadItem, isOffline: boolean): string {
     case "retrying":
       return `${item.progress}% · Retrying after an interruption${item.retries ? ` (${item.retries} so far)` : ""}${parts}`;
     case "paused":
-      return item.needsFile ? `${item.progress}% uploaded · Select the same file to continue` : `${item.progress}% · Paused — ${formatBytes(item.fileSize)} total${parts}`;
+      if (item.needsFile) return item.fileHandle ? `${item.progress}% uploaded · Interrupted — click Continue (only the missing parts are sent)` : `${item.progress}% uploaded · Interrupted — select the same file to continue (only the missing parts are sent)`;
+      return `${item.progress}% · Paused — ${formatBytes(item.fileSize)} total${parts}`;
     case "finalizing":
       return "Finalizing...";
     case "completed":
@@ -50,6 +52,21 @@ const BUSY: UploadItem["status"][] = ["queued", "preparing", "uploading", "retry
 export function UploadRow({ item, showWorkspace = false }: { item: UploadItem; showWorkspace?: boolean }) {
   const { cancel, retry, dismiss, pause, resume, resumeWithFile, isOffline } = useUploads();
   const pickRef = useRef<HTMLInputElement>(null);
+  const [handleFailed, setHandleFailed] = useState(false);
+  const useHandle = !!item.fileHandle && !handleFailed;
+  // Continue a restored upload: (Chrome/Edge) re-open the remembered file after an "Allow" prompt; otherwise pick it again — through the picker that
+  // remembers the new handle when available, else the plain input. The file is checked against the stored identity before anything is sent.
+  const continueRestored = async () => {
+    if (useHandle) {
+      const f = await reopenFromHandle(item.fileHandle);
+      if (f) return void resumeWithFile(item.uploadId, f);
+      setHandleFailed(true); // refused or moved: the next click asks for the file
+      return;
+    }
+    const picked = await pickFilesWithHandles({ multiple: false });
+    if (picked === null) return pickRef.current?.click();
+    if (picked[0]) void resumeWithFile(item.uploadId, picked[0]);
+  };
   const inFlight = BUSY.includes(item.status);
   const canPause = item.method === "multipart" && (item.status === "uploading" || item.status === "retrying" || item.status === "preparing");
   const showBar = BUSY.includes(item.status) || item.status === "paused";
@@ -95,9 +112,15 @@ export function UploadRow({ item, showWorkspace = false }: { item: UploadItem; s
               if (f) void resumeWithFile(item.uploadId, f);
             }}
           />
-          <button onClick={() => pickRef.current?.click()} className="shrink-0 rounded-theme p-1 text-primary hover:bg-surface-muted" aria-label="Select the file to resume" title="Select the same file to continue">
-            <FileUp className="h-3.5 w-3.5" />
-          </button>
+          {useHandle ? (
+            <button onClick={() => void continueRestored()} className="shrink-0 rounded-theme px-2 py-1 text-xs font-medium text-primary hover:bg-surface-muted" aria-label="Continue upload" title="Continue — your browser asks once to allow reading this file">
+              Continue
+            </button>
+          ) : (
+            <button onClick={() => void continueRestored()} className="shrink-0 rounded-theme p-1 text-primary hover:bg-surface-muted" aria-label="Select the file to resume" title={handleFailed ? "The file couldn't be opened again — select it to continue" : "Select the same file to continue"}>
+              <FileUp className="h-3.5 w-3.5" />
+            </button>
+          )}
         </>
       )}
       {canPause && (

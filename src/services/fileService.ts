@@ -16,6 +16,7 @@ import { TaskActor } from "@/types/task.types";
 import { MultipartUpload, Cancelled, Paused, fingerprintFile, type EngineSnapshot, type PersistedUpload, type SessionInfo } from "@/lib/uploads/multipartEngine";
 import { createBrowserApi, waitOnline } from "@/lib/uploads/multipartTransport";
 import { persistenceFor } from "@/lib/uploads/uploadPersistence";
+import { fileHandleFor } from "@/lib/uploads/fileHandles";
 
 /**
  * SECURITY (audit Priority 4): a completed Storage upload no longer
@@ -106,7 +107,7 @@ async function uploadViaMultipart(workspaceId: string, projectId: string, file: 
   const hashes = await fingerprintFile(file, (d) => crypto.subtle.digest("SHA-256", d));
   const concurrency = envInt(process.env.NEXT_PUBLIC_UPLOAD_CONCURRENCY, 4);
   const partSizeBytes = envInt(process.env.NEXT_PUBLIC_UPLOAD_PART_MB, 64) * 1024 * 1024;
-  const persistence = persistFor ? persistenceFor({ userId: persistFor.userId, workspaceName: persistFor.workspaceName, stageId, newVersionOfId: newVersionOf?.id ?? null }) : null;
+  const persistence = persistFor ? persistenceFor({ userId: persistFor.userId, workspaceName: persistFor.workspaceName, stageId, newVersionOfId: newVersionOf?.id ?? null, fileHandle: fileHandleFor(file) }) : null;
 
   let session: SessionInfo | null = null;
   let thumbnailMs = 0;

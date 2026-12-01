@@ -12,6 +12,7 @@ import { AssetListRow } from "./AssetListRow";
 import { StageCard } from "./StageCard";
 import { StageFormModal } from "./StageFormModal";
 import { CreativeUploadZone } from "./CreativeUploadZone";
+import { pickFilesWithHandles } from "@/lib/uploads/fileHandles";
 import { UploadProgressList } from "./UploadProgressList";
 import { useProjectUploads, useUploads } from "@/contexts/UploadContext";
 import { ConfirmModal } from "@/components/shared/ConfirmModal";
@@ -327,7 +328,7 @@ export function CreativeWorkspaceTab({ projectId }: { projectId: string }) {
                     <div className="flex flex-wrap items-center justify-between gap-3">
                       <p className="text-sm font-semibold text-foreground">Upload to &quot;{stage.name}&quot;</p>
                       {canUpload && (
-                        <Button size="sm" onClick={() => uploadInputRef.current?.click()}>
+                        <Button size="sm" onClick={() => void pickFilesWithHandles({ multiple: true, accept: ACCEPTED_FILE_INPUT }).then((files) => (files === null ? uploadInputRef.current?.click() : files.length ? handleFiles(files) : undefined))}>
                           <Upload className="h-4 w-4" />
                           Upload Files
                         </Button>

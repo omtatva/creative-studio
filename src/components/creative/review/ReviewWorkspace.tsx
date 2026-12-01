@@ -35,6 +35,7 @@ import { useAssetOptions } from "@/hooks/useAssetOptions";
 import { useReviews } from "@/hooks/useReviews";
 import { useWorkspaceContext } from "@/contexts/WorkspaceContext";
 import { useUploads } from "@/contexts/UploadContext";
+import { pickFilesWithHandles } from "@/lib/uploads/fileHandles";
 import type { Review } from "@/types/review.types";
 import { useReviewActions } from "@/hooks/useReviewActions";
 import { useStages } from "@/hooks/useStages";
@@ -156,6 +157,8 @@ export function ReviewWorkspace({ projectId, stageId, group, activeFileId }: Rev
   const [isDeleting, setIsDeleting] = useState(false);
   const [isShareModalOpen, setIsShareModalOpen] = useState(false);
   const versionInputRef = useRef<HTMLInputElement>(null);
+  // (Chrome/Edge) picking through the File System Access API keeps a handle, so a reload mid-upload continues after one "Allow" click; else the plain input
+  const openVersionPicker = () => void pickFilesWithHandles({ multiple: false }).then((files) => (files === null ? versionInputRef.current?.click() : files[0] ? handleUploadVersion(files[0]) : undefined));
 
   // Version comparison. URL state (?compare=2,3&mode=side) carries only version NUMBERS for deep links — it is never an
   // authorization source: /api/files/compare re-validates both versions server-side on every open.
@@ -359,7 +362,7 @@ export function ReviewWorkspace({ projectId, stageId, group, activeFileId }: Rev
         onCompare={canCompare ? openCompare : undefined}
         onBack={handleBack}
         onShare={handleShare}
-        onUploadVersion={() => versionInputRef.current?.click()}
+        onUploadVersion={openVersionPicker}
         isUploadingVersion={isUploadingVersion}
         uploadProgress={uploadProgress}
         onSendForReview={() => { setSendPrefill(null); setIsSendReviewOpen(true); }}
@@ -570,7 +573,7 @@ export function ReviewWorkspace({ projectId, stageId, group, activeFileId }: Rev
         asset={asset}
         versionCount={group.versions.length}
         stageName={currentStage?.name ?? null}
-        onUploadVersion={() => versionInputRef.current?.click()}
+        onUploadVersion={openVersionPicker}
         onDownload={() => fileActions.logDownload(asset.id, asset.fileName)}
         onArchive={() => setIsArchiveConfirmOpen(true)}
         onDelete={() => setIsDeleteConfirmOpen(true)}

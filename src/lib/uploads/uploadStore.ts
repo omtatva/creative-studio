@@ -4,6 +4,7 @@ import type { TaskActor } from "@/types/task.types";
 import { UploadMetricsRecorder, type UploadMetrics } from "@/lib/uploads/uploadMetrics";
 import { matchesPersisted, fingerprintFile } from "@/lib/uploads/multipartEngine";
 import { uploadPersistence } from "@/lib/uploads/uploadPersistence";
+import type { ReadableFileHandle } from "@/lib/uploads/fileHandles";
 
 /**
  * The ONE place a file upload's lifecycle lives. It is a plain module-level store (not React state), so it survives every client-side
@@ -45,6 +46,8 @@ export interface UploadItem {
   retries: number;
   partSizeBytes: number | null;
   needsFile: boolean;
+  /** Restored uploads only (Chrome/Edge): the remembered file, re-readable after one "Allow" click — see lib/uploads/fileHandles.ts. */
+  fileHandle: ReadableFileHandle | null;
   bytesTransferred: number;
   progress: number;
   speedBps: number | null;
@@ -173,6 +176,7 @@ export const uploadStore = {
       retries: 0,
       partSizeBytes: null,
       needsFile: false,
+      fileHandle: null,
       bytesTransferred: 0,
       progress: 0,
       speedBps: null,
@@ -260,9 +264,9 @@ export const uploadStore = {
         {
           uploadId, userId, workspaceId: r.workspaceId, workspaceName: r.workspaceName, projectId: r.projectId, stageId: r.stageId, newVersionOfId: r.newVersionOfId, newVersionNumber: null,
           file: null, fileName: r.fileName, fileSize: r.sizeBytes, contentType: r.contentType, method: "multipart", sessionId: r.sessionId, totalParts: r.totalParts,
-          completedParts: r.completedParts.length, activeParts: 0, retries: 0, partSizeBytes: r.partSizeBytes, needsFile: true, bytesTransferred: bytes,
+          completedParts: r.completedParts.length, activeParts: 0, retries: 0, partSizeBytes: r.partSizeBytes, needsFile: true, fileHandle: r.fileHandle ?? null, bytesTransferred: bytes,
           progress: r.sizeBytes > 0 ? Math.round((bytes / r.sizeBytes) * 100) : 0, speedBps: null, etaSeconds: null, status: "paused",
-          error: "This upload was interrupted. Select the same file again to continue.", startedAt: r.createdAt, finishedAt: null, fileId: r.fileId, metrics: null,
+          error: r.fileHandle ? "This upload was interrupted. Click continue and allow access to the file." : "This upload was interrupted. Select the same file again to continue.", startedAt: r.createdAt, finishedAt: null, fileId: r.fileId, metrics: null,
         },
       ];
     }
@@ -278,7 +282,7 @@ export const uploadStore = {
     const hashes = await fingerprintFile(file, (d) => crypto.subtle.digest("SHA-256", d));
     if (!matchesPersisted(file, hashes, rec)) return { ok: false, message: "That isn't the same file that was being uploaded." };
     jobs.set(uploadId, { actor, newVersionOf: null, cancel: null, controls: null, cancelRequested: false, recorder: null, at: 0, bytes: 0, speed: 0 });
-    patch(uploadId, { file, needsFile: false, status: "queued", error: null });
+    patch(uploadId, { file, needsFile: false, fileHandle: null, status: "queued", error: null });
     pump();
     return { ok: true };
   },

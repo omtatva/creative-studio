@@ -25,7 +25,7 @@ const { pathToFileURL } = require("url");
   // the injected "world" for the engine: the real routes + a real PUT to GCS
   const makeApi = (token, f, { workspaceId = W, projectId = P, newVersionOfId = null, stats = {} } = {}) => ({
     init: async () => { const r = await post(token, "/api/uploads/init", { workspaceId, projectId, fileName: f.name, contentType: f.type, sizeBytes: f.blob.size, lastModified: f.lm, partSizeBytes: PART, newVersionOfId }); if (r.status !== 200) throw Object.assign(new Error(`init ${r.status} ${r.body.code}`), { status: r.status, body: r.body }); return r.body; },
-    getUrls: async (sessionId, partNumbers) => { stats.urlRequests = (stats.urlRequests || 0) + 1; const r = await post(token, "/api/uploads/parts", { sessionId, partNumbers }); if (r.status !== 200) throw new E.PartUploadError(`parts ${r.status}`, r.status, r.status >= 500); return r.body.urls; },
+    getUrls: async (sessionId, partNumbers) => { stats.urlRequests = (stats.urlRequests || 0) + 1; (stats.requested = stats.requested || []).push(partNumbers.slice()); const r = await post(token, "/api/uploads/parts", { sessionId, partNumbers }); if (r.status !== 200) throw new E.PartUploadError(`parts ${r.status}`, r.status, r.status >= 500); return r.body.urls; },
     status: async (sessionId) => (await post(token, "/api/uploads/status", { sessionId })).body,
     complete: async (sessionId) => { const r = await post(token, "/api/uploads/complete", { sessionId }); if (r.status !== 200) throw Object.assign(new Error(`complete ${r.status} ${r.body.code}`), { status: r.status, body: r.body }); return r.body; },
     abort: async (sessionId) => { await post(token, "/api/uploads/abort", { sessionId }); },
@@ -136,9 +136,10 @@ const { pathToFileURL } = require("url");
 
   // expired / rejected signed URL (403) -> a FRESH URL is requested and the part succeeds
   const f6 = makeFile(11 * MB, "expiry.mp4"); const stats6 = { urlRequests: 0, once: false };
-  stats6.fail = (url, st) => { if (!st.once) { st.once = true; return new E.PartUploadError("SignatureDoesNotMatch/expired", 403, true); } return null; };
+  stats6.fail = (url, st) => { if (!st.once) { st.once = true; st.failedPart = partNumberOf(url); return new E.PartUploadError("SignatureDoesNotMatch/expired", 403, true); } return null; };
   const r6 = await new E.MultipartUpload(f6.blob, makeApi(T.owner, f6, { stats: stats6 }), fast).start();
-  check("EXPIRED URL: 403 -> fresh URL requested from the (re-authorizing) server -> completes", [r6.retries, stats6.urlRequests >= 4], [1, true]);
+  // URLs are fetched in batches now, so count requests that included THE failed part: the first batch + the fresh one after the 403
+  check("EXPIRED URL: 403 -> a fresh URL for that part is requested from the (re-authorizing) server -> completes", [r6.retries, stats6.requested.filter((x) => x.includes(stats6.failedPart)).length >= 2], [1, true]);
   // a REAL expired signature against GCS
   {
     const { signPartUrl } = (() => ({}));

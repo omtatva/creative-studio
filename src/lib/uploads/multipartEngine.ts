@@ -7,6 +7,9 @@
  * - Each part retries on its own (network error, 408/429/5xx, expired signature -> fresh URL) with exponential backoff and full jitter. A part that
  *   succeeded is never sent again, even after a retry of its neighbours, a pause, or a page reload (the SERVER lists what it holds and only the gaps upload).
  * - Never stores a token or a signed URL: only identifiers and which part numbers are done (see EnginePersistence).
+ * - Signed part URLs are fetched in BATCHES (one server round trip for the next few parts) and reused only while comfortably inside their lifetime.
+ * - Progress and speed are MONOTONIC: bytes of a part that failed and is being re-sent are not counted twice, and the speed decays to 0 during a stall
+ *   (a once-per-second tick), so the number shown is real progress — never the retransmissions.
  */
 
 export type EngineStatus = "preparing" | "uploading" | "retrying" | "paused" | "finalizing" | "completed" | "failed" | "cancelled";
@@ -87,6 +90,13 @@ export interface EngineOptions {
   random: () => number;
   /** Resolves when the browser is online again (called only after a network-level failure). */
   waitOnline: (signal?: AbortSignal) => Promise<void>;
+  /** How many part URLs to ask for in one request (the server allows up to 64). 1 = one request per part. */
+  urlBatchSize: number;
+  /** A fetched URL is used only while younger than this (the server signs them for 30 min). */
+  urlMaxAgeMs: number;
+  /** How often progress/speed are re-emitted while uploading, so a stall shows as a falling speed instead of a frozen one. 0 = off. */
+  tickMs: number;
+  now: () => number;
 }
 
 export const DEFAULT_ENGINE_OPTIONS: EngineOptions = {
@@ -102,6 +112,10 @@ export const DEFAULT_ENGINE_OPTIONS: EngineOptions = {
     }),
   random: Math.random,
   waitOnline: async () => undefined,
+  urlBatchSize: 8,
+  urlMaxAgeMs: 20 * 60 * 1000,
+  tickMs: 1000,
+  now: () => Date.now(),
 };
 
 export interface PartTiming {
@@ -156,6 +170,14 @@ export class MultipartUpload {
   private session: SessionInfo | null = null;
   private done = new Set<number>();
   private inflight = new Map<number, number>();
+  /** Highest byte count ever reached by each unfinished part in this run: a retried part only adds progress once it passes its earlier best. */
+  private highWater = new Map<number, number>();
+  /** Batched signed URLs: part number -> URL + when it was fetched. */
+  private urlCache = new Map<number, { url: string; at: number }>();
+  /** URL requests in flight, per part, so workers starting together never ask for the same part twice. */
+  private urlWaits = new Map<number, Promise<string | null>>();
+  /** Parts still waiting for a worker (used to batch URL requests ahead of time). */
+  private pending: number[] = [];
   private controllers = new Map<number, AbortController>();
   private timings: PartTiming[] = [];
   private status: EngineStatus = "preparing";
@@ -187,7 +209,8 @@ export class MultipartUpload {
   snapshot(): EngineSnapshot {
     const total = this.file.size;
     const completed = this.completedBytes();
-    const inflight = Array.from(this.inflight.values()).reduce((a, b) => a + b, 0);
+    let inflight = 0;
+    for (const [n, hw] of this.highWater) if (!this.done.has(n)) inflight += hw;
     return {
       status: this.status,
       bytesUploaded: Math.min(total, completed + inflight),
@@ -248,7 +271,7 @@ export class MultipartUpload {
   }
 
   private trackSpeed() {
-    const now = Date.now();
+    const now = this.opts.now();
     const bytes = this.snapshot().bytesUploaded;
     if (!this.speed) {
       this.speed = { at: now, bytes, bps: 0 };
@@ -274,6 +297,11 @@ export class MultipartUpload {
   async start(): Promise<EngineResult> {
     const t0 = Date.now();
     this.error = null;
+    // a new run (first start, resume after pause/refresh, retry after failure) re-sends unfinished parts from byte 0
+    this.highWater.clear();
+    this.urlCache.clear();
+    this.urlWaits.clear();
+    this.speed = null;
     try {
       this.control = "run";
       if (!this.session) {
@@ -324,8 +352,10 @@ export class MultipartUpload {
   private async uploadMissing(session: SessionInfo): Promise<void> {
     const queue: number[] = [];
     for (let n = 1; n <= session.totalParts; n++) if (!this.done.has(n)) queue.push(n);
+    this.pending = queue;
     this.setStatus("uploading");
     let failure: unknown = null;
+    const ticker = this.opts.tickMs > 0 ? setInterval(() => { this.trackSpeed(); this.emit(); }, this.opts.tickMs) : null;
 
     const worker = async () => {
       while (failure === null) {
@@ -345,7 +375,7 @@ export class MultipartUpload {
     };
 
     const workers = Array.from({ length: Math.max(1, Math.min(this.opts.concurrency, queue.length || 1)) }, () => worker());
-    const results = await Promise.allSettled(workers);
+    const results = await Promise.allSettled(workers).finally(() => { if (ticker) clearInterval(ticker); });
     const rejected = results.find((r) => r.status === "rejected") as PromiseRejectedResult | undefined;
     if (rejected) throw failure ?? rejected.reason;
   }
@@ -364,19 +394,18 @@ export class MultipartUpload {
       const controller = new AbortController();
       this.controllers.set(n, controller);
       try {
-        if (!url) {
-          const urls = await this.api.getUrls(session.sessionId, [n]);
-          url = urls[0]?.url ?? null;
-          if (!url) throw new PartUploadError("The server didn't return an upload URL.", 0, true);
-        }
+        if (!url) url = await this.urlFor(session, n);
         this.inflight.set(n, 0);
         const body = this.file.slice(offset, offset + length);
         await this.api.putPart(url, body, (loaded) => {
-          this.inflight.set(n, Math.min(loaded, length));
+          const sent = Math.min(loaded, length);
+          this.inflight.set(n, sent);
+          if (sent > (this.highWater.get(n) ?? 0)) this.highWater.set(n, sent);
           this.trackSpeed();
           this.emit();
         }, controller.signal);
         this.inflight.delete(n);
+        this.highWater.delete(n);
         this.controllers.delete(n);
         this.done.add(n);
         this.timings.push({ partNumber: n, bytes: length, ms: Date.now() - started, attempts });
@@ -392,7 +421,7 @@ export class MultipartUpload {
         const apiStatus = typeof (err as { status?: unknown })?.status === "number" ? ((err as { status: number }).status) : 0;
         const e = err instanceof PartUploadError ? err : new PartUploadError(err instanceof Error ? err.message : "Part upload failed", apiStatus, isRetryableStatus(apiStatus));
         // 403 on a signed URL = it expired or was rejected: ask for a fresh one (the server re-authorizes), then retry.
-        if (e.status === 403) url = null;
+        if (e.status === 403) { url = null; this.urlCache.delete(n); }
         if (!e.retryable && e.status !== 403) throw e;
         if (attempts >= this.opts.maxAttempts) throw new PartUploadError(`Part ${n} failed after ${attempts} attempts: ${e.message}`, e.status, false);
         this.retries++;
@@ -403,6 +432,45 @@ export class MultipartUpload {
         this.setStatus("uploading");
       }
     }
+  }
+
+  /**
+   * A fresh-enough signed URL for part `n`: from the batch cache, from a request another worker already made for it, or ONE request for `n` plus the next
+   * waiting parts that have neither (up to urlBatchSize).
+   */
+  private async urlFor(session: SessionInfo, n: number): Promise<string> {
+    const fresh = (c: { at: number } | undefined) => !!c && this.opts.now() - c.at < this.opts.urlMaxAgeMs;
+    const cached = this.urlCache.get(n);
+    if (fresh(cached)) { this.urlCache.delete(n); return (cached as { url: string }).url; }
+    this.urlCache.delete(n);
+    const waiting = this.urlWaits.get(n);
+    if (waiting) {
+      const got = await waiting;
+      const c = this.urlCache.get(n);
+      this.urlCache.delete(n);
+      if (got && c) return c.url;
+    }
+    const want = [n];
+    for (const m of this.pending) {
+      if (want.length >= Math.max(1, this.opts.urlBatchSize)) break;
+      if (m !== n && !this.done.has(m) && !this.urlWaits.has(m) && !fresh(this.urlCache.get(m))) want.push(m);
+    }
+    const request = this.api.getUrls(session.sessionId, want).then((urls) => {
+      const at = this.opts.now();
+      for (const u of urls) if (u?.url) this.urlCache.set(u.partNumber, { url: u.url, at });
+      return "ok";
+    });
+    const settled = request.catch(() => null);
+    for (const m of want) this.urlWaits.set(m, settled);
+    try {
+      await request;
+    } finally {
+      for (const m of want) if (this.urlWaits.get(m) === settled) this.urlWaits.delete(m);
+    }
+    const mine = this.urlCache.get(n);
+    this.urlCache.delete(n);
+    if (!mine) throw new PartUploadError("The server didn't return an upload URL.", 0, true);
+    return mine.url;
   }
 }
 

@@ -1,9 +1,10 @@
 "use client";
 
-import { useState, type DragEvent } from "react";
+import { useRef, useState, type DragEvent, type MouseEvent } from "react";
 import { UploadCloud } from "lucide-react";
 import { cn } from "@/lib/utils/cn";
 import { ACCEPTED_FILE_INPUT } from "@/lib/constants/creativeFiles";
+import { canPickWithHandles, filesFromDrop, pickFilesWithHandles } from "@/lib/uploads/fileHandles";
 
 interface CreativeUploadZoneProps {
   onFiles: (files: File[]) => void;
@@ -15,12 +16,23 @@ interface CreativeUploadZoneProps {
 /** Drag-and-drop surface for the Creative Workspace canvas — real file drops, no simulated/fake upload behavior. */
 export function CreativeUploadZone({ onFiles, disabled, disabledMessage }: CreativeUploadZoneProps) {
   const [isDragOver, setIsDragOver] = useState(false);
+  const inputRef = useRef<HTMLInputElement>(null);
 
   function handleDrop(e: DragEvent<HTMLDivElement>) {
     e.preventDefault();
     setIsDragOver(false);
     if (disabled) return;
-    if (e.dataTransfer.files?.length) onFiles(Array.from(e.dataTransfer.files));
+    // (Chrome/Edge) dropped files keep a handle, so an upload interrupted by a reload continues after one "Allow" click
+    void filesFromDrop(e.dataTransfer).then((files) => { if (files.length) onFiles(files); });
+  }
+
+  function handleBrowse(e: MouseEvent<HTMLLabelElement>) {
+    if (!canPickWithHandles()) return; // the label opens the normal input
+    e.preventDefault();
+    void pickFilesWithHandles({ multiple: true, accept: ACCEPTED_FILE_INPUT }).then((files) => {
+      if (files === null) inputRef.current?.click();
+      else if (files.length) onFiles(files);
+    });
   }
 
   return (
@@ -47,9 +59,10 @@ export function CreativeUploadZone({ onFiles, disabled, disabledMessage }: Creat
         <>
           <p className="text-sm font-medium text-foreground">Drag & drop creative files here</p>
           <p className="text-xs text-foreground-muted">MP4, MOV, WEBM, JPG, PNG, SVG, PDF, MP3, WAV — multiple files supported</p>
-          <label className="mt-1 cursor-pointer text-sm font-medium text-primary hover:underline">
+          <label className="mt-1 cursor-pointer text-sm font-medium text-primary hover:underline" onClick={handleBrowse}>
             or browse files
             <input
+              ref={inputRef}
               type="file"
               multiple
               accept={ACCEPTED_FILE_INPUT}

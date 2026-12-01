@@ -73,6 +73,33 @@ export function UploadProvider({ children }: { children: ReactNode }) {
     return () => window.removeEventListener("beforeunload", handler);
   }, [activeCount]);
 
+  // Keep the screen (and with it the computer) awake while an upload is running — a sleeping laptop stops a multi-hour upload. Screen Wake Lock API
+  // (Chrome/Edge/Safari); the browser drops the lock when the tab is hidden, so it is taken again when the tab becomes visible. Unsupported -> no-op.
+  useEffect(() => {
+    if (activeCount === 0 || typeof navigator === "undefined" || !("wakeLock" in navigator)) return;
+    type Sentinel = { release: () => Promise<void>; released: boolean };
+    const wl = (navigator as Navigator & { wakeLock: { request: (type: "screen") => Promise<Sentinel> } }).wakeLock;
+    let sentinel: Sentinel | null = null;
+    let stopped = false;
+    const acquire = async () => {
+      if (stopped || document.visibilityState !== "visible" || (sentinel && !sentinel.released)) return;
+      try {
+        sentinel = await wl.request("screen");
+        if (stopped) void sentinel.release().catch(() => undefined);
+      } catch {
+        // denied (battery saver, permissions policy) — uploads still work, the computer may just sleep
+      }
+    };
+    void acquire();
+    const onVisible = () => void acquire();
+    document.addEventListener("visibilitychange", onVisible);
+    return () => {
+      stopped = true;
+      document.removeEventListener("visibilitychange", onVisible);
+      if (sentinel && !sentinel.released) void sentinel.release().catch(() => undefined);
+    };
+  }, [activeCount]);
+
   useEffect(() => {
     uploadStore.setOffline(typeof navigator !== "undefined" && navigator.onLine === false);
     const off = () => uploadStore.setOffline(true);
