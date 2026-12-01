@@ -9,7 +9,7 @@ import { EmptyState } from "@/components/ui/EmptyState";
 import { ProjectStatusBadge } from "@/components/projects/ProjectStatusBadge";
 import { AssetCard } from "./AssetCard";
 import { AssetListRow } from "./AssetListRow";
-import { StageCard } from "./StageCard";
+import { StageGallery, useStageViewPrefs, type StageSummary } from "./StageGallery";
 import { StageFormModal } from "./StageFormModal";
 import { CreativeUploadZone } from "./CreativeUploadZone";
 import { pickFilesWithHandles } from "@/lib/uploads/fileHandles";
@@ -31,6 +31,7 @@ import { fileReviewRoute } from "@/lib/constants/routes";
 import { cn } from "@/lib/utils/cn";
 import { AssetStatus } from "@/types/file.types";
 import { Stage } from "@/types/stage.types";
+import type { ProjectFile } from "@/types/file.types";
 
 type SortKey = "updated" | "name" | "size";
 const STATUS_FILTERS: { key: AssetStatus | "all"; label: string }[] = [
@@ -137,6 +138,35 @@ export function CreativeWorkspaceTab({ projectId }: { projectId: string }) {
     else sorted.sort((a, b) => (b.latest.createdAt > a.latest.createdAt ? 1 : -1));
     return sorted;
   }, [groups, statusFilter, searchQuery, sortKey]);
+
+  const stageView = useStageViewPrefs();
+  // One summary per stage from the project's real files: cover picture, counts, size, last update and one overall status.
+  const stageSummaries = useMemo<StageSummary[]>(
+    () =>
+      stages.map((stage) => {
+        const inStage = groups.filter((g) => g.latest.stageId === stage.id); // newest first
+        const latest = inStage.map((g) => g.latest);
+        const cover: ProjectFile | null = latest.find((f) => f.thumbnailUrl) ?? latest[0] ?? null;
+        const live = latest.filter((f) => f.reviewStatus !== "archived");
+        const status: AssetStatus | null = latest.length === 0 ? null
+          : live.some((f) => f.reviewStatus === "changes_requested") ? "changes_requested"
+          : live.some((f) => f.reviewStatus === "pending_review") ? "pending_review"
+          : live.length > 0 && live.every((f) => f.reviewStatus === "approved") ? "approved"
+          : "none";
+        return {
+          stage,
+          cover,
+          assetCount: inStage.length,
+          versionCount: inStage.reduce((n, g) => n + g.versions.length, 0),
+          sizeBytes: inStage.reduce((n, g) => n + g.versions.reduce((m, v) => m + (v.sizeBytes || 0), 0), 0),
+          lastUpdate: latest.reduce<string | null>((m, f) => (!m || f.createdAt > m ? (f.createdAt as unknown as string) : m), null),
+          status,
+        };
+      }),
+    [stages, groups]
+  );
+  const activeStage = stages.find((st) => st.id === activeStageId) ?? null;
+  const stageGroups = activeStage ? filteredGroups.filter((g) => g.latest.stageId === activeStage.id) : [];
 
   const stageAssetCount = (stageId: string) => groups.filter((g) => g.latest.stageId === stageId).length;
   const stagePendingCount = (stageId: string) => groups.filter((g) => g.latest.stageId === stageId && g.latest.reviewStatus === "pending_review").length;
@@ -304,29 +334,24 @@ export function CreativeWorkspaceTab({ projectId }: { projectId: string }) {
           description="Create a stage above, then click it to start uploading creative files."
         />
       ) : (
-        <div className="flex flex-col gap-3">
-          <h3 className="text-xs font-semibold uppercase tracking-wide text-foreground-muted">Stages</h3>
-          {stages.map((stage) => {
-            const isExpanded = activeStageId === stage.id;
-            const stageGroups = filteredGroups.filter((g) => g.latest.stageId === stage.id);
+        <div className="flex flex-col gap-4">
+          <StageGallery
+            summaries={stageSummaries}
+            activeStageId={activeStageId}
+            viewMode={stageView.viewMode}
+            props={stageView.props}
+            onViewMode={stageView.setViewMode}
+            onToggleProp={stageView.toggleProp}
+            onSelect={setActiveStageId}
+            onRename={(id, name) => stageActions.rename(id, name)}
+            onArchive={requestArchiveStage}
+          />
 
-            return (
-              <div key={stage.id} className="flex flex-col gap-3">
-                <StageCard
-                  stage={stage}
-                  assetCount={stageAssetCount(stage.id)}
-                  pendingCount={stagePendingCount(stage.id)}
-                  approvedCount={stageApprovedCount(stage.id)}
-                  isActive={isExpanded}
-                  onClick={() => setActiveStageId(isExpanded ? null : stage.id)}
-                  onRename={(name) => stageActions.rename(stage.id, name)}
-                  onArchive={() => requestArchiveStage(stage)}
-                />
-
-                {isExpanded && (
-                  <Card className="flex flex-col gap-4">
+          {activeStage && (
+            <>
+                                <Card className="flex flex-col gap-4">
                     <div className="flex flex-wrap items-center justify-between gap-3">
-                      <p className="text-sm font-semibold text-foreground">Upload to &quot;{stage.name}&quot;</p>
+                      <p className="text-sm font-semibold text-foreground">Upload to &quot;{activeStage.name}&quot;</p>
                       {canUpload && (
                         <Button size="sm" onClick={() => void pickFilesWithHandles({ multiple: true, accept: ACCEPTED_FILE_INPUT }).then((files) => (files === null ? uploadInputRef.current?.click() : files.length ? handleFiles(files) : undefined))}>
                           <Upload className="h-4 w-4" />
@@ -412,10 +437,9 @@ export function CreativeWorkspaceTab({ projectId }: { projectId: string }) {
                       </div>
                     )}
                   </Card>
-                )}
-              </div>
-            );
-          })}
+
+            </>
+          )}
         </div>
       )}
 
