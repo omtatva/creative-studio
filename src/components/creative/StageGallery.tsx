@@ -9,6 +9,9 @@ import { useDismissableMenu } from "@/hooks/useDismissableMenu";
 import { useFeatureAccess } from "@/hooks/useFeatureAccess";
 import { FileTypeIcon } from "@/components/files/FileTypeIcon";
 import { AssetStatusBadge } from "./AssetStatusBadge";
+import { AssetWorkflowChip, NewCommentMark } from "./AssetWorkflowChip";
+import type { AssetStatusOption } from "@/types/settings.types";
+import { VideoFrame } from "./VideoFrame";
 import { formatBytes } from "@/lib/utils/fileFormat";
 import { timeAgo } from "@/lib/utils/date";
 
@@ -23,6 +26,10 @@ export interface StageSummary {
   lastUpdate: string | null;
   /** One status for the whole stage: changes requested > in review > approved (all assets) > draft; null when the stage is empty. */
   status: AssetStatus | null;
+  /** The stage's workflow Status (the review workspace's dropdown, which also mirrors the task / board column) — preferred over `status` when set. */
+  workflow: AssetStatusOption | null;
+  /** Unread "new comment" alerts about any video in this stage, for the signed-in person. */
+  newComments: number;
 }
 
 export type StageViewMode = "grid" | "list";
@@ -168,7 +175,7 @@ interface ItemProps {
 }
 
 /** A stage's cover: its newest picture (a video shows its captured frame with a play mark), else an icon. */
-function Cover({ cover, className, iconClass }: { cover: ProjectFile | null; className?: string; iconClass?: string }) {
+function Cover({ cover, className, iconClass, newComments = 0 }: { cover: ProjectFile | null; className?: string; iconClass?: string; newComments?: number }) {
   return (
     <div className={cn("relative flex items-center justify-center overflow-hidden bg-surface-muted text-foreground-muted", className)}>
       {cover?.thumbnailUrl ? (
@@ -179,7 +186,9 @@ function Cover({ cover, className, iconClass }: { cover: ProjectFile | null; cla
       ) : (
         <Layers className={iconClass ?? "h-8 w-8"} />
       )}
-      {cover?.assetType === "video" && cover.thumbnailUrl && (
+      {cover?.assetType === "video" && !cover.thumbnailUrl && <VideoFrame file={cover} />}
+      {newComments > 0 && <NewCommentMark count={newComments} className="absolute left-1.5 top-1.5 z-10" />}
+      {cover?.assetType === "video" && (
         <span className="absolute bottom-1.5 left-1.5 flex h-5 w-5 items-center justify-center rounded-full bg-black/60 text-white">
           <Play className="h-2.5 w-2.5" fill="currentColor" />
         </span>
@@ -189,6 +198,7 @@ function Cover({ cover, className, iconClass }: { cover: ProjectFile | null; cla
 }
 
 function StatusCell({ summary }: { summary: StageSummary }) {
+  if (summary.workflow) return <AssetWorkflowChip status={summary.workflow} />;
   return summary.status ? <AssetStatusBadge status={summary.status} /> : <span className="text-xs text-foreground-muted">No assets</span>;
 }
 
@@ -266,7 +276,7 @@ function StageTile({ summary, props, isActive, onSelect, onRename, onArchive }: 
   return (
     <div className={cn("relative flex flex-col rounded-theme border bg-surface transition-all hover:-translate-y-0.5 hover:shadow-soft", isActive ? "border-primary ring-1 ring-primary/40 shadow-soft" : "border-border")}>
       <button onClick={() => onSelect(isActive ? null : summary.stage.id)} className="flex flex-1 flex-col text-left" aria-pressed={isActive}>
-        <Cover cover={summary.cover} className="aspect-video w-full rounded-t-theme" />
+        <Cover cover={summary.cover} className="aspect-video w-full rounded-t-theme" newComments={summary.newComments} />
         <div className="flex flex-1 flex-col gap-2 p-3">
           <StageName summary={summary} onRename={onRename} isRenaming={renaming} stopRenaming={() => setRenaming(false)} />
           {props.includes("description") && <p className="line-clamp-2 text-xs text-foreground-muted">{summary.stage.description || "No description"}</p>}
@@ -294,11 +304,12 @@ function StageRow({ summary, props, isActive, onSelect, onRename, onArchive }: I
   return (
     <div className={cn("flex items-center gap-1 rounded-theme border bg-surface pr-1.5 transition-colors hover:bg-surface-muted/60", isActive ? "border-primary ring-1 ring-primary/40" : "border-border")}>
       <button onClick={() => onSelect(isActive ? null : summary.stage.id)} className="flex min-w-0 flex-1 items-center gap-3 px-3 py-2 text-left" aria-pressed={isActive}>
-        <Cover cover={summary.cover} className="h-11 w-16 shrink-0 rounded-theme" iconClass="h-5 w-5" />
+        <Cover cover={summary.cover} className="h-11 w-16 shrink-0 rounded-theme" iconClass="h-5 w-5" newComments={0} />
         <div className="min-w-0 flex-1">
           <StageName summary={summary} onRename={onRename} isRenaming={renaming} stopRenaming={() => setRenaming(false)} />
           {props.includes("description") && <p className="truncate text-xs text-foreground-muted">{summary.stage.description || "No description"}</p>}
         </div>
+        <NewCommentMark count={summary.newComments} className="shrink-0" />
         <div className="hidden shrink-0 items-center gap-5 text-xs text-foreground-muted md:flex">
           {cols.map((p) => (
             <span key={p} className={cn(p === "status" ? "w-32" : "w-20", "truncate text-foreground")}>

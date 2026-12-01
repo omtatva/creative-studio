@@ -6,6 +6,7 @@ import { isFeatureAllowed, featureDisabledBody } from "@/lib/server/featureAcces
 import type { MemberRole } from "@/types/workspace.types";
 import { formatFileLimit } from "@/lib/constants/creativeFiles";
 import { buildFileDocument } from "@/lib/server/fileRecords";
+import { taskFlowForUpload } from "@/lib/server/taskAutomation";
 import { enqueueVideoProcessing } from "@/lib/server/videoProcessing";
 import { resolveWorkspaceFilePolicy } from "@/lib/server/workspaceEntitlements";
 
@@ -255,6 +256,7 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: "Couldn't finish saving this file. Try again." }, { status: 500 });
   }
 
+  await taskFlowForUpload({ id: fileId, workspaceId, projectId, fileName: body.fileName, assetGroupId: body.assetGroupId || fileId, versionNumber: body.versionNumber ?? 1, uploadedBy: { uid, displayName: body.uploadedBy?.displayName, photoURL: body.uploadedBy?.photoURL, email: body.uploadedBy?.email } });
   void enqueueVideoProcessing(fileId).catch((err) => console.error("[files/finalize] couldn't queue video processing:", err instanceof Error ? err.message : err));
   return NextResponse.json({ success: true, fileId, sizeBytes: realSizeBytes });
 }

@@ -1,5 +1,6 @@
 "use client";
 
+import { isAssignedTo, taskAssignees } from "@/lib/utils/taskAssignees";
 import { useMemo, useState } from "react";
 import { useAuthContext } from "@/contexts/AuthContext";
 import { useTasks } from "@/hooks/useTasks";
@@ -47,14 +48,14 @@ export function ProjectTasksPanel({ projectId }: { projectId: string }) {
 
   const availableAssignees = useMemo(() => {
     const map = new Map<string, NonNullable<Task["assignee"]>>();
-    allTasksForCounts.forEach((t) => { if (t.assignee) map.set(t.assignee.uid, t.assignee); });
+    allTasksForCounts.forEach((t) => taskAssignees(t).forEach((a) => map.set(a.uid, a)));
     return Array.from(map.values());
   }, [allTasksForCounts]);
 
   const counts = useMemo<Record<TaskSection, number>>(() => ({
     all: allTasksForCounts.length,
-    my_tasks: allTasksForCounts.filter((t) => t.assignee?.uid === uid || t.reporter.uid === uid).length,
-    assigned_to_me: allTasksForCounts.filter((t) => t.assignee?.uid === uid).length,
+    my_tasks: allTasksForCounts.filter((t) => isAssignedTo(t, uid) || t.reporter.uid === uid).length,
+    assigned_to_me: allTasksForCounts.filter((t) => isAssignedTo(t, uid)).length,
     created_by_me: allTasksForCounts.filter((t) => t.reporter.uid === uid).length,
     overdue: allTasksForCounts.filter((t) => !t.isCompleted && t.dueDate && t.dueDate < new Date().toISOString()).length,
     completed: allTasksForCounts.filter((t) => t.isCompleted).length,

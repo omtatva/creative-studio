@@ -10,6 +10,8 @@ export interface NotificationInput {
   link: string;
   type: string;
   projectId?: string;
+  /** Set for notifications about one file (a comment on a video), so the app can mark that file until the notification is opened. */
+  fileId?: string;
 }
 
 /** Which Settings > Notifications preference governs each notification type. Types not listed (e.g. being added to a project) are always delivered. */
@@ -17,6 +19,7 @@ const PREFERENCE_BY_TYPE: Record<string, "taskAssigned" | "reviewUpdates"> = {
   task_assigned: "taskAssigned",
   review_decided: "reviewUpdates",
   review_round: "reviewUpdates",
+  file_comment: "reviewUpdates",
   external_review: "reviewUpdates",
 };
 

@@ -13,6 +13,7 @@ import {
   loadOwnedSession, markCompleting, newSessionId, settleSession, touchSession, SESSION_TTL_MS, type UploadSession,
 } from "@/lib/server/uploadSessions";
 import { formatFileLimit, isSupportedCreativeType } from "@/lib/constants/creativeFiles";
+import { taskFlowForUpload } from "@/lib/server/taskAutomation";
 import { enqueueVideoProcessing } from "@/lib/server/videoProcessing";
 import { MB } from "@/lib/constants/uploadPolicy";
 import type { MemberRole } from "@/types/workspace.types";
@@ -296,6 +297,7 @@ async function complete(uid: string, b: Record<string, unknown>) {
     stageId: s.stageId, assetGroupId: s.assetGroupId, versionNumber: s.versionNumber, previousVersionId: s.previousVersionId, durationSeconds, uploadMethod: "multipart",
   });
   // Background processing (thumbnail, metadata, playback proxy) starts AFTER the file is final; it never delays or fails this response.
+  if (!result.alreadyCompleted) await taskFlowForUpload({ id: result.fileId, workspaceId: s.workspaceId, projectId: s.projectId, fileName: s.fileName, assetGroupId: s.assetGroupId || result.fileId, versionNumber: s.versionNumber, uploadedBy: { uid, displayName: (userRecord.data()?.displayName as string | undefined) ?? undefined, photoURL: (userRecord.data()?.photoURL as string | null | undefined) ?? null, email: (userRecord.data()?.email as string | undefined) ?? undefined } });
   if (!result.alreadyCompleted) void enqueueVideoProcessing(result.fileId).catch((err) => console.error("[uploads/complete] couldn't queue video processing:", err instanceof Error ? err.message : err));
   return NextResponse.json({ success: true, fileId: result.fileId, sizeBytes: facts.size, alreadyCompleted: result.alreadyCompleted });
 }

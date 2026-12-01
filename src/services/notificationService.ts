@@ -1,4 +1,6 @@
+import { getDocs, query, updateDoc, where } from "firebase/firestore";
 import { getCurrentUser } from "@/lib/firebase/auth";
+import { notificationsCol } from "@/lib/firebase/firestore";
 
 /** What a notification looks like once delivered — see lib/server/notifications.ts, the only writer. */
 export interface NotificationPayload {
@@ -10,13 +12,16 @@ export interface NotificationPayload {
   type?: string;
   /** Lets the UI hide notifications for a project the user can no longer access. */
   projectId?: string;
+  /** Present on a comment notification: the file it is about. */
+  fileId?: string;
 }
 
 /** The events the server knows how to deliver — recipient, text and link are always derived server-side (see /api/notifications/notify). */
 export type NotifyEvent =
   | { type: "task_assigned"; workspaceId: string; taskId: string }
   | { type: "review_decided"; workspaceId: string; reviewId: string }
-  | { type: "project_member_added"; workspaceId: string; projectId: string; uid: string };
+  | { type: "project_member_added"; workspaceId: string; projectId: string; uid: string }
+  | { type: "file_comment"; workspaceId: string; fileId: string; commentId: string };
 
 /**
  * Asks the server to deliver the in-app notification for something that
@@ -39,5 +44,17 @@ export async function notifyEvent(event: NotifyEvent): Promise<void> {
     if (!response.ok) console.error("[notificationService] delivery refused:", response.status, (await response.json().catch(() => ({})))?.error);
   } catch (err) {
     console.error("[notificationService] delivery failed (non-fatal):", err);
+  }
+}
+
+/** Opening a video counts as reading the comment alerts about it: marks this person's unread "new comment" notifications for these files as read. Best-effort. */
+export async function markFileCommentsRead(workspaceId: string, uid: string, fileIds: string[]): Promise<void> {
+  try {
+    for (const fileId of fileIds) {
+      const unread = await getDocs(query(notificationsCol(workspaceId, uid), where("fileId", "==", fileId), where("read", "==", false)));
+      await Promise.all(unread.docs.map((d) => updateDoc(d.ref, { read: true })));
+    }
+  } catch (err) {
+    console.error("[notificationService] couldn't mark comment alerts read (non-fatal):", err);
   }
 }

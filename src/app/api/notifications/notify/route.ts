@@ -4,13 +4,15 @@ import { enforceRateLimit, RateLimitExceededError } from "@/lib/server/rateLimit
 import { resolveProjectAccess } from "@/lib/server/projectAccess";
 import { createNotificationOnce } from "@/lib/server/notifications";
 import { fileReviewRoute, projectRoute, taskRoute } from "@/lib/constants/routes";
+import { notifyFileComment } from "@/lib/server/commentNotify";
 
 export const runtime = "nodejs";
 
 type NotifyEvent =
   | { type: "task_assigned"; workspaceId: string; taskId: string }
   | { type: "review_decided"; workspaceId: string; reviewId: string }
-  | { type: "project_member_added"; workspaceId: string; projectId: string; uid: string };
+  | { type: "project_member_added"; workspaceId: string; projectId: string; uid: string }
+  | { type: "file_comment"; workspaceId: string; fileId: string; commentId: string };
 
 const millis = (v: unknown): number => (v && typeof (v as { toMillis?: () => number }).toMillis === "function" ? (v as { toMillis: () => number }).toMillis() : 0);
 
@@ -82,6 +84,18 @@ export async function POST(request: NextRequest) {
       projectId: task.projectId,
     });
     return NextResponse.json({ success: true, delivered: result.created });
+  }
+
+  if (event.type === "file_comment") {
+    if (typeof event.fileId !== "string" || !event.fileId || typeof event.commentId !== "string" || !event.commentId) return NextResponse.json({ error: "fileId and commentId are required." }, { status: 400 });
+    // The comment must really exist on this file and be the caller's own — this can't be used to announce someone else's words or invent a comment.
+    const commentSnap = await adminDb().collection("files").doc(event.fileId).collection("comments").doc(event.commentId).get();
+    const comment = commentSnap.data();
+    if (!commentSnap.exists || !comment || comment.workspaceId !== workspaceId || comment.authorId !== uid) return forbidden();
+    const access = await resolveProjectAccess(uid, workspaceId, comment.projectId);
+    if (!access.canRead) return forbidden();
+    await notifyFileComment({ workspaceId, projectId: comment.projectId, fileId: event.fileId, commentId: event.commentId, authorUid: uid, authorName: actorMember.data()?.displayName ?? "A teammate", text: String(comment.body ?? "") });
+    return NextResponse.json({ success: true });
   }
 
   if (event.type === "review_decided") {

@@ -1,7 +1,8 @@
 "use client";
 
+import { AssigneeAvatars } from "@/components/tasks/AssigneeAvatars";
+import { taskAssignees } from "@/lib/utils/taskAssignees";
 import Link from "next/link";
-import { Avatar } from "@/components/ui/Avatar";
 import { TaskStatusBadge } from "./TaskStatusBadge";
 import { TaskPriorityBadge } from "./TaskPriorityBadge";
 import { TaskQuickActionsMenu } from "./TaskQuickActionsMenu";
@@ -53,10 +54,10 @@ export function TaskTable({ tasks, options, onEdit, onDuplicate, onArchive, onRe
                   <TaskPriorityBadge priority={priority} />
                 </td>
                 <td className="px-4 py-2.5">
-                  {task.assignee ? (
+                  {taskAssignees(task).length > 0 ? (
                     <div className="flex items-center gap-2">
-                      <Avatar name={task.assignee.displayName} src={task.assignee.photoURL} size="sm" />
-                      <span className="text-foreground-muted">{task.assignee.displayName}</span>
+                      <AssigneeAvatars task={task} />
+                      <span className="truncate text-foreground-muted">{taskAssignees(task).length === 1 ? taskAssignees(task)[0]!.displayName : `${taskAssignees(task).length} people`}</span>
                     </div>
                   ) : (
                     <span className="text-foreground-muted">Unassigned</span>

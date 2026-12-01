@@ -12,6 +12,7 @@ import { useAuthContext } from "@/contexts/AuthContext";
 import { useUIStore } from "@/store/useUIStore";
 import { useAuth } from "@/hooks/useAuth";
 import { useNotifications } from "@/hooks/useNotifications";
+import { useUnreadInTitle } from "@/hooks/useUnreadInTitle";
 import { useFeatureAccess } from "@/hooks/useFeatureAccess";
 import { useDismissableMenu } from "@/hooks/useDismissableMenu";
 import { ROUTES } from "@/lib/constants/routes";
@@ -28,6 +29,7 @@ export function Navbar() {
   const { profile } = useAuthContext();
   const { logout } = useAuth();
   const { unreadCount } = useNotifications();
+  useUnreadInTitle(unreadCount);
   const { can } = useFeatureAccess();
   const setMobileNavOpen = useUIStore((s) => s.setMobileNavOpen);
   const [isProfileOpen, setIsProfileOpen] = useState(false);
@@ -59,7 +61,12 @@ export function Navbar() {
             aria-label="Notifications"
           >
             <Bell className="h-5 w-5" />
-            {unreadCount > 0 && <span className="absolute right-1.5 top-1.5 h-2 w-2 rounded-full bg-accent" />}
+            {unreadCount > 0 && (
+              <span className="absolute -right-0.5 -top-0.5 flex h-[18px] min-w-[18px] items-center justify-center" aria-label={`${unreadCount} unread notifications`}>
+                <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-error opacity-60 motion-reduce:animate-none" />
+                <span className="relative flex h-[18px] min-w-[18px] items-center justify-center rounded-full bg-error px-1 text-[10px] font-bold leading-none text-white">{unreadCount > 9 ? "9+" : unreadCount}</span>
+              </span>
+            )}
           </button>
           {isNotifOpen && (
             <div className="absolute right-0 mt-2 w-80 rounded-theme border border-border bg-cards p-3 shadow-soft-lg">

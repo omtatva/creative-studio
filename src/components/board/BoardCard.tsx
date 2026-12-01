@@ -1,10 +1,10 @@
 "use client";
 
+import { AssigneeAvatars } from "@/components/tasks/AssigneeAvatars";
 import { useState } from "react";
 import { motion } from "framer-motion";
 import Link from "next/link";
 import { Calendar, CheckSquare, ListTree, MessageSquare, Paperclip } from "lucide-react";
-import { Avatar } from "@/components/ui/Avatar";
 import { TaskPriorityBadge } from "@/components/tasks/TaskPriorityBadge";
 import { TaskLabelChip } from "@/components/tasks/TaskLabelChip";
 import { BoardCardContextMenu } from "./BoardCardContextMenu";
@@ -131,7 +131,7 @@ export function BoardCard({
               </span>
             )}
           </div>
-          {task.assignee && <Avatar name={task.assignee.displayName} src={task.assignee.photoURL} size="sm" />}
+          <AssigneeAvatars task={task} />
         </div>
 
         {(attachmentCount > 0 || commentCount > 0) && (

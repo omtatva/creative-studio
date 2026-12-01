@@ -1,5 +1,6 @@
 "use client";
 
+import { isAssignedTo } from "@/lib/utils/taskAssignees";
 import Link from "next/link";
 import { CheckSquare } from "lucide-react";
 import { Card, CardHeader, CardTitle } from "@/components/ui/Card";
@@ -19,7 +20,7 @@ export function MyTasks() {
 
   const uid = firebaseUser?.uid ?? "";
   const myTasks = allTasksForCounts
-    .filter((t) => !t.isCompleted && (t.assignee?.uid === uid || t.reporter.uid === uid))
+    .filter((t) => !t.isCompleted && (isAssignedTo(t, uid) || t.reporter.uid === uid))
     .slice(0, 5);
 
   return (

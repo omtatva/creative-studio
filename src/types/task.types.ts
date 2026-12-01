@@ -92,7 +92,13 @@ export interface Task extends Timestamps {
   projectId: ID;
   title: string;
   descriptionHtml: string;
-  assignee: TaskActor | null;
+  assignee: TaskActor | null; // the primary assignee (the first of `assignees`)
+  /** Everyone the task is assigned to (e.g. all members of the project, for tasks the review flow creates). Absent on older tasks: use taskAssignees(). */
+  assignees?: TaskActor[];
+  /** true while `assignees` follows the project's members; set false the moment someone is assigned by hand. */
+  autoAssignees?: boolean;
+  /** Created and moved by the review flow (upload → Review, feedback → To Do, approved → Completed) — see lib/taskFlow.ts. */
+  reviewFlow?: boolean;
   reporter: TaskActor;
   statusId: string;
   priorityId: string;

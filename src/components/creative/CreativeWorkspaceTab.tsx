@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { Clapperboard, FileStack, LayoutGrid, LayoutList, LayoutTemplate, Plus, Search, Upload } from "lucide-react";
 import { Card } from "@/components/ui/Card";
@@ -21,6 +21,9 @@ import { useStages } from "@/hooks/useStages";
 import { useFileActions } from "@/hooks/useFileActions";
 import * as fileService from "@/services/fileService";
 import { useStageActions } from "@/hooks/useStageActions";
+import { useAssetOptions } from "@/hooks/useAssetOptions";
+import { useUnreadFileComments } from "@/hooks/useNotifications";
+import { assetKeyOf } from "@/lib/taskFlow";
 import { useProjectDetailsContext } from "@/contexts/ProjectDetailsContext";
 import { useToast } from "@/hooks/useToast";
 import { groupAssetVersions, type AssetGroup } from "@/lib/utils/assetVersions";
@@ -140,6 +143,14 @@ export function CreativeWorkspaceTab({ projectId }: { projectId: string }) {
   }, [groups, statusFilter, searchQuery, sortKey]);
 
   const stageView = useStageViewPrefs();
+  const { options: assetOptions } = useAssetOptions();
+  const unreadComments = useUnreadFileComments();
+  // The video's workflow Status as the review workspace shows it; "No Status" (never set) falls back to the review-outcome badge.
+  const workflowFor = useCallback((f: ProjectFile) => {
+    const s = assetOptions.statuses.find((o) => o.id === f.statusId);
+    return s && assetKeyOf(assetOptions.statuses, s.id) !== "no_status" ? s : null;
+  }, [assetOptions]);
+  const newCommentsFor = useCallback((g: AssetGroup) => g.versions.reduce((n, v) => n + (unreadComments.get(v.id) ?? 0), 0), [unreadComments]);
   // One summary per stage from the project's real files: cover picture, counts, size, last update and one overall status.
   const stageSummaries = useMemo<StageSummary[]>(
     () =>
@@ -153,9 +164,15 @@ export function CreativeWorkspaceTab({ projectId }: { projectId: string }) {
           : live.some((f) => f.reviewStatus === "pending_review") ? "pending_review"
           : live.length > 0 && live.every((f) => f.reviewStatus === "approved") ? "approved"
           : "none";
+        // The stage's workflow status: the most urgent among its videos (changes needed > in review > in progress > none > approved).
+        const RANK: Record<string, number> = { needs_changes: 0, needs_review: 1, reviewing: 1, in_progress: 2, no_status: 3, approved: 4 };
+        const rankOf = (f: ProjectFile) => RANK[assetKeyOf(assetOptions.statuses, f.statusId) ?? "no_status"] ?? 3;
+        const urgent = [...live].sort((a, b) => rankOf(a) - rankOf(b))[0];
         return {
           stage,
           cover,
+          workflow: urgent ? workflowFor(urgent) : null,
+          newComments: inStage.reduce((n, g) => n + newCommentsFor(g), 0),
           assetCount: inStage.length,
           versionCount: inStage.reduce((n, g) => n + g.versions.length, 0),
           sizeBytes: inStage.reduce((n, g) => n + g.versions.reduce((m, v) => m + (v.sizeBytes || 0), 0), 0),
@@ -163,14 +180,12 @@ export function CreativeWorkspaceTab({ projectId }: { projectId: string }) {
           status,
         };
       }),
-    [stages, groups]
+    [stages, groups, assetOptions, workflowFor, newCommentsFor]
   );
   const activeStage = stages.find((st) => st.id === activeStageId) ?? null;
   const stageGroups = activeStage ? filteredGroups.filter((g) => g.latest.stageId === activeStage.id) : [];
 
   const stageAssetCount = (stageId: string) => groups.filter((g) => g.latest.stageId === stageId).length;
-  const stagePendingCount = (stageId: string) => groups.filter((g) => g.latest.stageId === stageId && g.latest.reviewStatus === "pending_review").length;
-  const stageApprovedCount = (stageId: string) => groups.filter((g) => g.latest.stageId === stageId && g.latest.reviewStatus === "approved").length;
 
   // Each stage is its own accordion row — clicking one expands its upload
   // zone + assets directly beneath it (see the render below), so the
@@ -426,13 +441,13 @@ export function CreativeWorkspaceTab({ projectId }: { projectId: string }) {
                     ) : viewMode === "grid" ? (
                       <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 lg:grid-cols-4">
                         {stageGroups.map((group) => (
-                          <AssetCard key={group.groupId} group={group} onClick={() => openAsset(group)} onDelete={() => setDeleteAssetTarget(group)} />
+                          <AssetCard key={group.groupId} group={group} onClick={() => openAsset(group)} onDelete={() => setDeleteAssetTarget(group)} workflowStatus={workflowFor(group.latest)} newComments={newCommentsFor(group)} />
                         ))}
                       </div>
                     ) : (
                       <div className="flex flex-col gap-2">
                         {stageGroups.map((group) => (
-                          <AssetListRow key={group.groupId} group={group} onClick={() => openAsset(group)} onDelete={() => setDeleteAssetTarget(group)} />
+                          <AssetListRow key={group.groupId} group={group} onClick={() => openAsset(group)} onDelete={() => setDeleteAssetTarget(group)} workflowStatus={workflowFor(group.latest)} newComments={newCommentsFor(group)} />
                         ))}
                       </div>
                     )}

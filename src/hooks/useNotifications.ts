@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { onSnapshot, orderBy, query, limit as fbLimit, doc, updateDoc } from "firebase/firestore";
 import { notificationsCol } from "@/lib/firebase/firestore";
 import { useWorkspaceContext } from "@/contexts/WorkspaceContext";
@@ -64,4 +64,14 @@ export function useNotifications(take = 30) {
   }
 
   return { notifications, unreadCount, isLoading, markAsRead };
+}
+
+/** fileId -> number of unread "new comment" notifications about it, for the signed-in person — drives the "new comment" marks on videos. */
+export function useUnreadFileComments(): Map<string, number> {
+  const { notifications } = useNotifications(100);
+  return useMemo(() => {
+    const map = new Map<string, number>();
+    for (const n of notifications) if (!n.read && n.type === "file_comment" && n.fileId) map.set(n.fileId, (map.get(n.fileId) ?? 0) + 1);
+    return map;
+  }, [notifications]);
 }

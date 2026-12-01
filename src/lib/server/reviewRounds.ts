@@ -4,6 +4,7 @@ import { FieldValue } from "firebase-admin/firestore";
 import { adminDb } from "@/lib/server/firebaseAdmin";
 import { createNotificationOnce } from "@/lib/server/notifications";
 import { resolveProjectAccess } from "@/lib/server/projectAccess";
+import { taskFlowForRound } from "@/lib/server/taskAutomation";
 import { fileReviewRoute, projectRoute } from "@/lib/constants/routes";
 import {
   activeReviewers, aggregateRound, fileStatusForRound, isOutcomeReached, isRoundOpen, nextRoundNumber, normalizeRoundStatus,
@@ -167,6 +168,7 @@ async function afterTransition(before: Review, after: Review, actor: { id: strin
   if (status === normalizeRoundStatus(before.status)) return;
   await syncFileStatus(after);
   if (status === "approved" || status === "changes_requested") {
+    await taskFlowForRound(after, status, `${status}:${after.id}`); // approved → Completed; changes requested → To Do (no-op unless enabled)
     await writeRoundAudit(after, { action: "review_round_completed", actorId: actor.id, actorName: actor.name, details: { outcome: status, roundNumber: after.roundNumber, version: after.version } });
     // Exactly once per round: a round enters each outcome at most once because it closes there.
     await notifyInternal(
@@ -330,6 +332,7 @@ export async function createRound(args: {
 
 /** Sending a round: the audit event + a notification to each INTERNAL reviewer (not the sender). Never called from merely opening the modal. */
 export async function announceRound(review: Review): Promise<void> {
+  await taskFlowForRound(review, "sent_for_review"); // the asset's task goes to Review (no-op unless the workspace enabled the flow)
   await writeRoundAudit(review, { action: "review_requested", actorId: review.requestedBy.uid, actorName: review.requestedBy.displayName, details: { roundNumber: review.roundNumber, version: review.version } });
   for (const r of activeReviewers(Object.values(review.reviewers ?? {}))) {
     if (r.type !== "internal" || !r.uid || r.uid === review.requestedBy.uid) continue;

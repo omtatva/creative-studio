@@ -3,12 +3,15 @@
 import { Play, Trash2 } from "lucide-react";
 import { FileTypeIcon } from "@/components/files/FileTypeIcon";
 import { AssetStatusBadge } from "./AssetStatusBadge";
+import { AssetWorkflowChip, NewCommentMark } from "./AssetWorkflowChip";
+import type { AssetStatusOption } from "@/types/settings.types";
+import { VideoFrame } from "./VideoFrame";
 import { ProcessingBadge } from "./ProcessingBadge";
 import { formatBytes } from "@/lib/utils/fileFormat";
 import { AssetGroup } from "@/lib/utils/assetVersions";
 
 /** One creative asset in the canvas grid — thumbnail (or type icon), name, version, status. Click navigates to the full-screen Creative Review Workspace. */
-export function AssetCard({ group, onClick, onDelete }: { group: AssetGroup; onClick: () => void; onDelete?: () => void }) {
+export function AssetCard({ group, onClick, onDelete, workflowStatus, newComments = 0 }: { group: AssetGroup; onClick: () => void; onDelete?: () => void; /** The video's workflow Status (review-workspace dropdown); falls back to its review outcome badge. */ workflowStatus?: AssetStatusOption | null; newComments?: number }) {
   const asset = group.latest;
 
   return (
@@ -35,6 +38,7 @@ export function AssetCard({ group, onClick, onDelete }: { group: AssetGroup; onC
         ) : (
           <FileTypeIcon contentType={asset.contentType} className="h-8 w-8 text-foreground-muted" />
         )}
+        {asset.assetType === "video" && !asset.thumbnailUrl && <VideoFrame file={asset} />}
         <div className="absolute bottom-1.5 left-1.5 z-10">
           <ProcessingBadge file={asset} compact />
         </div>
@@ -43,6 +47,7 @@ export function AssetCard({ group, onClick, onDelete }: { group: AssetGroup; onC
             <Play className="h-8 w-8 text-white opacity-0 drop-shadow transition-opacity group-hover:opacity-100" fill="currentColor" />
           </div>
         )}
+        {newComments > 0 && <NewCommentMark count={newComments} className="absolute left-1.5 top-1.5 z-10" />}
         {group.versions.length > 1 && (
           <span className="absolute right-1.5 top-1.5 rounded-full bg-black/60 px-2 py-0.5 text-[11px] font-medium text-white">
             {group.versions.length} versions
@@ -54,7 +59,7 @@ export function AssetCard({ group, onClick, onDelete }: { group: AssetGroup; onC
         <p className="truncate text-sm font-medium text-foreground">{asset.fileName}</p>
         <div className="flex items-center justify-between gap-2">
           <span className="text-xs text-foreground-muted">v{asset.versionNumber} · {formatBytes(asset.sizeBytes)}</span>
-          <AssetStatusBadge status={asset.reviewStatus} />
+          {workflowStatus ? <AssetWorkflowChip status={workflowStatus} /> : <AssetStatusBadge status={asset.reviewStatus} />}
         </div>
       </div>
     </button>

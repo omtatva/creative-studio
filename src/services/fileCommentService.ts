@@ -1,6 +1,7 @@
 import { deleteDoc, doc, getDoc, getDocs, serverTimestamp, setDoc, updateDoc } from "firebase/firestore";
 import { fileCommentsCol, fileCommentDoc } from "@/lib/firebase/firestore";
 import { logActivity } from "@/services/activityService";
+import { notifyEvent } from "@/services/notificationService";
 import { AssetComment } from "@/types/file.types";
 import { TaskActor } from "@/types/task.types";
 
@@ -112,6 +113,9 @@ export async function addAssetComment({
   } catch (err) {
     console.error("[fileCommentService] activity log failed (non-fatal):", err);
   }
+
+  // Everyone on the project is told about the comment (server-side, best-effort) — see /api/notifications/notify.
+  void notifyEvent({ type: "file_comment", workspaceId, fileId, commentId: commentRef.id });
 
   return commentRef.id;
 }

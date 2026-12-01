@@ -10,6 +10,8 @@ import {
   authorizeShare, clientIp, createSession, denial, isVisibleToExternal, limit, loadShareByToken, notifyRequester,
   readSession, remainingGates, resolveScopedFile, sessionCookie, sha256Hex, toExternalComment, updateSession, verifyPassword, writeAudit,
 } from "@/lib/server/reviewShare";
+import { taskFlowForRound } from "@/lib/server/taskAutomation";
+import { notifyFileComment } from "@/lib/server/commentNotify";
 import { externalRoundView, loadRound, recordDecision, renameGuest, reviewerKeyEmail, reviewerKeyGuest, touchReviewer, type ReviewerSeed } from "@/lib/server/reviewRounds";
 import type { ReviewShare, ReviewSession } from "@/types/reviewShare.types";
 
@@ -341,7 +343,10 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
     await writeAudit(share, { action: "external_comment_created", actorId: actor.uid, actorName: actor.displayName, details: { commentId: ref.id } });
     await notifyRequester(share, file, `comment:${ref.id}`, "New client comment", `${actor.displayName} commented on "${file.fileName}".`);
     // This reviewer becomes "Commented" (a later Approve / Request changes takes precedence; a comment never downgrades a decision).
+    // Everyone on the project hears about the client's comment (the sender of the link already got their own alert above).
+    await notifyFileComment({ workspaceId: share.workspaceId, projectId: share.projectId, fileId: file.id, commentId: ref.id, authorUid: null, authorName: actor.displayName, text, skipUids: [share.createdBy] });
     await touchReviewer(round.id, me.key, "commented", me.seed);
+    await taskFlowForRound(round, "client_feedback", ref.id); // the asset's task goes back to To Do (no-op unless the workspace enabled the flow)
     return NextResponse.json({ success: true, id: ref.id });
   }
 

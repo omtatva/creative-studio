@@ -1,5 +1,6 @@
 "use client";
 
+import { isAssignedTo, taskAssignees } from "@/lib/utils/taskAssignees";
 import { useMemo, useState } from "react";
 import { useTasks } from "@/hooks/useTasks";
 import { useTaskOptions } from "@/hooks/useTaskOptions";
@@ -42,8 +43,8 @@ export default function TasksPage() {
   const counts = useMemo<Record<TaskSection, number>>(() => {
     return {
       all: allTasksForCounts.length,
-      my_tasks: allTasksForCounts.filter((t) => t.assignee?.uid === uid || t.reporter.uid === uid).length,
-      assigned_to_me: allTasksForCounts.filter((t) => t.assignee?.uid === uid).length,
+      my_tasks: allTasksForCounts.filter((t) => isAssignedTo(t, uid) || t.reporter.uid === uid).length,
+      assigned_to_me: allTasksForCounts.filter((t) => isAssignedTo(t, uid)).length,
       created_by_me: allTasksForCounts.filter((t) => t.reporter.uid === uid).length,
       overdue: allTasksForCounts.filter((t) => !t.isCompleted && t.dueDate && t.dueDate < new Date().toISOString()).length,
       completed: allTasksForCounts.filter((t) => t.isCompleted).length,
@@ -56,7 +57,7 @@ export default function TasksPage() {
 
   const availableAssignees = useMemo(() => {
     const map = new Map<string, Task["assignee"]>();
-    allTasksForCounts.forEach((t) => { if (t.assignee) map.set(t.assignee.uid, t.assignee); });
+    allTasksForCounts.forEach((t) => taskAssignees(t).forEach((a) => map.set(a.uid, a)));
     return Array.from(map.values()).filter((a): a is NonNullable<typeof a> => Boolean(a));
   }, [allTasksForCounts]);
 

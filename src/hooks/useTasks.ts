@@ -1,5 +1,6 @@
 "use client";
 
+import { isAssignedTo, taskAssignees } from "@/lib/utils/taskAssignees";
 import { useEffect, useMemo, useState } from "react";
 import { onSnapshot, orderBy, query, where } from "firebase/firestore";
 import { tasksCol } from "@/lib/firebase/firestore";
@@ -146,9 +147,9 @@ export function useTasks(projectId?: string) {
     const active = rootTasks.filter((t) => !t.isArchived);
     switch (section) {
       case "my_tasks":
-        return active.filter((t) => t.assignee?.uid === uid || t.reporter.uid === uid);
+        return active.filter((t) => isAssignedTo(t, uid) || t.reporter.uid === uid);
       case "assigned_to_me":
-        return active.filter((t) => t.assignee?.uid === uid);
+        return active.filter((t) => isAssignedTo(t, uid));
       case "created_by_me":
         return active.filter((t) => t.reporter.uid === uid);
       case "overdue":
@@ -168,7 +169,7 @@ export function useTasks(projectId?: string) {
       (t) =>
         t.title.toLowerCase().includes(q) ||
         t.tags.some((tag) => tag.toLowerCase().includes(q)) ||
-        t.assignee?.displayName.toLowerCase().includes(q) ||
+        taskAssignees(t).some((a) => a.displayName.toLowerCase().includes(q)) ||
         t.reporter.displayName.toLowerCase().includes(q)
     );
   }, [sectioned, searchQuery]);
@@ -178,7 +179,7 @@ export function useTasks(projectId?: string) {
       if (filters.statusIds.length && !filters.statusIds.includes(t.statusId)) return false;
       if (filters.priorityIds.length && !filters.priorityIds.includes(t.priorityId)) return false;
       if (filters.labelIds.length && !t.labelIds.some((l) => filters.labelIds.includes(l))) return false;
-      if (filters.assigneeIds.length && !(t.assignee && filters.assigneeIds.includes(t.assignee.uid))) return false;
+      if (filters.assigneeIds.length && !taskAssignees(t).some((a) => filters.assigneeIds.includes(a.uid))) return false;
       if (filters.dueBefore && (!t.dueDate || t.dueDate > filters.dueBefore)) return false;
       if (filters.dueAfter && (!t.dueDate || t.dueDate < filters.dueAfter)) return false;
       return true;

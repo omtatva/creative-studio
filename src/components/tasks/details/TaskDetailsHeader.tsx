@@ -1,11 +1,12 @@
 "use client";
 
+import { AssigneeAvatars } from "@/components/tasks/AssigneeAvatars";
+import { taskAssignees } from "@/lib/utils/taskAssignees";
 import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
 import { Clapperboard, FolderKanban } from "lucide-react";
 import { Card } from "@/components/ui/Card";
-import { Avatar } from "@/components/ui/Avatar";
 import { TaskStatusBadge } from "@/components/tasks/TaskStatusBadge";
 import { TaskPriorityBadge } from "@/components/tasks/TaskPriorityBadge";
 import { TaskQuickActionsMenu } from "@/components/tasks/TaskQuickActionsMenu";
@@ -95,10 +96,10 @@ export function TaskDetailsHeader() {
           </div>
 
           <div className="flex items-center gap-3">
-            {task.assignee ? (
+            {taskAssignees(task).length > 0 ? (
               <div className="flex items-center gap-2">
-                <Avatar name={task.assignee.displayName} src={task.assignee.photoURL} size="sm" />
-                <span className="text-sm text-foreground-muted">{task.assignee.displayName}</span>
+                <AssigneeAvatars task={task} />
+                <span className="text-sm text-foreground-muted">{taskAssignees(task).map((a) => a.displayName).join(", ")}</span>
               </div>
             ) : (
               <span className="text-sm text-foreground-muted">Unassigned</span>

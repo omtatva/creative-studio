@@ -1,7 +1,7 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { Bell } from "lucide-react";
+import { Bell, MessageSquare } from "lucide-react";
 import { EmptyState } from "@/components/ui/EmptyState";
 import { cn } from "@/lib/utils/cn";
 import { useNotifications } from "@/hooks/useNotifications";
@@ -58,10 +58,14 @@ export function NotificationsPanel({ take = 20, compact, onNavigate }: Notificat
             <button
               key={n.id}
               onClick={() => open(n)}
-              className={cn("flex items-start gap-2.5 px-1 py-2.5 text-left hover:bg-surface-muted", !n.read && "bg-primary/5")}
+              className={cn("flex items-start gap-2.5 px-1 py-2.5 text-left hover:bg-surface-muted", !n.read && "bg-primary/5", !n.read && n.type === "file_comment" && "border-l-2 border-error bg-error/5")}
             >
-              {!n.read && <span className="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-primary" />}
-              <div className={cn("min-w-0 flex-1", n.read && "pl-3.5")}>
+              {n.type === "file_comment" ? (
+                <span className={cn("mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-full", n.read ? "bg-surface-muted text-foreground-muted" : "bg-error text-white")}><MessageSquare className="h-3.5 w-3.5" /></span>
+              ) : (
+                !n.read && <span className="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-primary" />
+              )}
+              <div className={cn("min-w-0 flex-1", n.read && n.type !== "file_comment" && "pl-3.5")}>
                 <p className="truncate text-sm font-medium text-foreground">{n.title}</p>
                 <p className="truncate text-xs text-foreground-muted">{n.body}</p>
                 <p className="mt-0.5 text-[11px] text-foreground-muted">{timeAgo(n.createdAt)}</p>

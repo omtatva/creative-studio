@@ -188,6 +188,11 @@ export interface TaskDefaultSettings {
   defaultPriority: string;
   autoAssignToCreator: boolean;
   defaultAssigneeUid: string | null;
+  /**
+   * Creative review flow: a task is created for every uploaded asset and moves by itself — upload → Review, client feedback → To Do,
+   * new version / sent for review → Review, approved → Completed — assigned to all members of the project. Absent/false = off.
+   */
+  reviewFlowAutomation?: boolean;
   templates: TaskTemplate[];
 }
 

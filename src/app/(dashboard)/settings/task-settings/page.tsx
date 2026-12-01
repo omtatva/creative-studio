@@ -142,6 +142,24 @@ export default function TaskSettingsPage() {
         </div>
       </SettingsSection>
 
+      <SettingsSection title="Creative review flow" description="Tasks that follow a file from upload to approval, without anyone moving cards by hand.">
+        <div className="flex flex-col gap-3">
+          <ToggleSwitch
+            checked={defaults.reviewFlowAutomation === true}
+            onChange={(v) => persistDefaults({ ...defaults, reviewFlowAutomation: v })}
+            label="Create and move tasks automatically"
+            description="Off by default. Only files uploaded or reviewed after you turn it on are affected."
+          />
+          <ul className="list-disc pl-5 text-xs text-foreground-muted">
+            <li>A file is uploaded: a task is created in <strong>Review</strong>, assigned to every member of the project.</li>
+            <li>The client comments or asks for changes: it moves to <strong>Todo</strong> and the assignees are notified.</li>
+            <li>Someone starts the fix and sets <strong>In Progress</strong> by hand. A new version or &quot;Send for review&quot; moves it back to <strong>Review</strong>.</li>
+            <li>The review is approved: it moves to <strong>Approved</strong> and then <strong>Completed</strong>.</li>
+          </ul>
+          <p className="text-xs text-foreground-muted">Needs statuses named Todo, Review, Approved and Completed (the defaults). A step with no matching status is skipped.</p>
+        </div>
+      </SettingsSection>
+
       <SettingsSection title="Task templates">
         <div className="flex flex-col gap-2">
           {defaults.templates.map((template) => (

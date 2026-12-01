@@ -41,6 +41,7 @@ import { useReviewActions } from "@/hooks/useReviewActions";
 import { useStages } from "@/hooks/useStages";
 import { useCurrentMemberRole } from "@/hooks/useCurrentMemberRole";
 import { useAuthContext } from "@/contexts/AuthContext";
+import { markFileCommentsRead } from "@/services/notificationService";
 import { useProjectDetailsContext } from "@/contexts/ProjectDetailsContext";
 import { useToast } from "@/hooks/useToast";
 import { getUploadValidationError } from "@/lib/constants/creativeFiles";
@@ -99,6 +100,12 @@ export function ReviewWorkspace({ projectId, stageId, group, activeFileId }: Rev
   const { project } = useProjectDetailsContext();
 
   const asset: ProjectFile = group.versions.find((v) => v.id === activeFileId) ?? group.latest;
+
+  // Opening the video = reading the "new comment" alerts about it (all its versions), so the marks and the bell count clear.
+  const versionIds = group.versions.map((v) => v.id).join(",");
+  useEffect(() => {
+    if (workspaceId && firebaseUser) void markFileCommentsRead(workspaceId, firebaseUser.uid, versionIds.split(","));
+  }, [workspaceId, firebaseUser, versionIds]);
 
   // The player NEVER reads the permanent Firebase token URL (`asset.url`): media comes from a ticketed, access-rechecked
   // preview route. Until the ticket is issued the canvases are not rendered at all (no fallback to the permanent URL),

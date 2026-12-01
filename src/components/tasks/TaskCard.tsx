@@ -1,10 +1,10 @@
 "use client";
 
+import { AssigneeAvatars } from "@/components/tasks/AssigneeAvatars";
 import Link from "next/link";
 import { motion } from "framer-motion";
 import { Calendar, CheckSquare, ListTree } from "lucide-react";
 import { Card } from "@/components/ui/Card";
-import { Avatar } from "@/components/ui/Avatar";
 import { TaskStatusBadge } from "./TaskStatusBadge";
 import { TaskPriorityBadge } from "./TaskPriorityBadge";
 import { TaskLabelChip } from "./TaskLabelChip";
@@ -64,7 +64,7 @@ export function TaskCard({ task, status, priority, labels, onEdit, onDuplicate, 
                   {formatDueDate(task.dueDate)}
                 </span>
               )}
-              {task.assignee && <Avatar name={task.assignee.displayName} src={task.assignee.photoURL} size="sm" />}
+              <AssigneeAvatars task={task} />
               <TaskQuickActionsMenu task={task} onEdit={onEdit} onDuplicate={onDuplicate} onArchive={onArchive} onRestore={onRestore} onDelete={onDelete} />
             </div>
           </div>

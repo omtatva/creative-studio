@@ -8,6 +8,7 @@ import {
 } from "@/lib/firebase/storage";
 import { getCurrentUser } from "@/lib/firebase/auth";
 import { logActivity } from "@/services/activityService";
+import { syncTaskFromAsset } from "@/services/taskAssetSync";
 import { addFileToStage, getOrCreateDefaultStage } from "@/services/stageService";
 import { assetTypeFromContentType } from "@/lib/constants/creativeFiles";
 import { captureImageThumbnail, captureVideoThumbnail, readMediaDuration } from "@/lib/utils/videoThumbnail";
@@ -421,6 +422,8 @@ export async function setFileStatusId(
     targetType: "file",
     targetId: fileId,
   });
+  // The review-flow task (and so its board column) takes the same status — see taskAssetSync.ts.
+  await syncTaskFromAsset(workspaceId, existing, statusId, actor);
 }
 
 export async function archiveProjectFile(workspaceId: string, fileId: string, actor: TaskActor): Promise<void> {

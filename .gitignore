@@ -13,3 +13,4 @@ build
 .claude/settings.local.json
 scripts/qa/large-files/store_h/
 scripts/qa/large-files/job_test_snapshot.json
+scripts/qa/large-files/flow_h/

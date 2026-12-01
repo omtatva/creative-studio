@@ -12,6 +12,7 @@ import {
 import { getCurrentUser } from "@/lib/firebase/auth";
 import { tasksCol, taskDoc } from "@/lib/firebase/firestore";
 import { logTaskActivity, deleteAllTaskActivity } from "@/services/taskActivityService";
+import { syncAssetFromTask } from "@/services/taskAssetSync";
 import { logActivity } from "@/services/activityService";
 import { notifyEvent } from "@/services/notificationService";
 import { deleteAllComments } from "@/services/commentService";
@@ -167,6 +168,9 @@ export async function updateTask(
   // setTaskDescription's doc comment above. Every other field in
   // `patch` still updates exactly as before.
   const { descriptionHtml, ...rest } = patch;
+  // Choosing a (different) assignee by hand replaces the whole list and stops the task following the project's members.
+  const reassigned = "assignee" in rest && (rest.assignee?.uid ?? null) !== (existing.assignee?.uid ?? null);
+  if (reassigned) Object.assign(rest, { assignees: rest.assignee ? [rest.assignee] : [], autoAssignees: false });
   if (Object.keys(rest).length > 0) {
     await updateDoc(taskDoc(taskId), { ...rest, updatedAt: serverTimestamp() } as never);
   }
@@ -192,6 +196,8 @@ export async function changeTaskStatus(
   });
 
   await logTaskActivity(taskId, actor, "status_changed", `changed status to "${status.label}"`);
+  // The video this task follows (review flow) takes the same status — see taskAssetSync.ts.
+  await syncAssetFromTask(workspaceId, existing, status.id);
 
   // Workspace-wide activity feed only gets a "completed" entry on the
   // actual done transition (not every status change) — logTaskActivity
@@ -261,7 +267,7 @@ export async function assignTask(
 ): Promise<void> {
   const existing = await getTask(workspaceId, taskId);
   if (!existing) throw new Error("Task not found in this workspace.");
-  await updateDoc(taskDoc(taskId), { assignee, updatedAt: serverTimestamp() });
+  await updateDoc(taskDoc(taskId), { assignee, assignees: assignee ? [assignee] : [], autoAssignees: false, updatedAt: serverTimestamp() });
   await logTaskActivity(
     taskId,
     actor,
