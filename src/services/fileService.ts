@@ -105,6 +105,9 @@ async function uploadViaMultipart(workspaceId: string, projectId: string, file: 
   const durationPromise: Promise<number | null> = assetType === "video" || assetType === "audio" ? readMediaDuration(file).catch(() => null) : Promise.resolve(null);
 
   const hashes = await fingerprintFile(file, (d) => crypto.subtle.digest("SHA-256", d));
+  // Benchmarked 2026-12-01 against the production bucket (scripts/qa/large-files/bench_tune.json, bench_confirm_5gb.json): 8 in parallel / 32 MB
+  // parts looked ~20% faster at 2 GB but was slower in both 5 GB runs; the office connection's own swings (11-25 MB/s) outweighed the setting.
+  // So the defaults stay at 4 / 64 MB. Overridable per build with the two env vars.
   const concurrency = envInt(process.env.NEXT_PUBLIC_UPLOAD_CONCURRENCY, 4);
   const partSizeBytes = envInt(process.env.NEXT_PUBLIC_UPLOAD_PART_MB, 64) * 1024 * 1024;
   const persistence = persistFor ? persistenceFor({ userId: persistFor.userId, workspaceName: persistFor.workspaceName, stageId, newVersionOfId: newVersionOf?.id ?? null, fileHandle: fileHandleFor(file) }) : null;
