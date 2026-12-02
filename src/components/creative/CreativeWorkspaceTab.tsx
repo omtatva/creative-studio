@@ -85,6 +85,7 @@ export function CreativeWorkspaceTab({ projectId }: { projectId: string }) {
   const [isDeletingAsset, setIsDeletingAsset] = useState(false);
   const [moveToStageId, setMoveToStageId] = useState<string>("");
   const uploadInputRef = useRef<HTMLInputElement>(null);
+  const stagePanelRef = useRef<HTMLDivElement>(null);
   const migratedOrphansRef = useRef(false);
 
   // If the review workspace's "Back" button linked here with ?stage=, pre-select that stage's filter.
@@ -125,6 +126,13 @@ export function CreativeWorkspaceTab({ projectId }: { projectId: string }) {
     })();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isLoadingFiles, isLoadingStages, files, stages, projectId]);
+
+  // Opening a stage's panel (it sits below the stage list) brings it into view.
+  useEffect(() => {
+    if (!activeStageId) return;
+    const id = requestAnimationFrame(() => stagePanelRef.current?.scrollIntoView({ behavior: "smooth", block: "start" }));
+    return () => cancelAnimationFrame(id);
+  }, [activeStageId]);
 
   const groups = useMemo(() => groupAssetVersions(files), [files]);
 
@@ -286,6 +294,17 @@ export function CreativeWorkspaceTab({ projectId }: { projectId: string }) {
     setArchiveTarget(null);
   }
 
+  /** Click / double-click on a stage: a stage with exactly one video opens that video (where comments are added); otherwise its assets + upload area. */
+  function handleStageClick(stageId: string) {
+    const inStage = groups.filter((g) => g.latest.stageId === stageId);
+    if (inStage.length === 1 && inStage[0]) openAsset(inStage[0]);
+    else manageStage(stageId, true);
+  }
+
+  function manageStage(stageId: string, toggle = false) {
+    setActiveStageId((cur) => (toggle && cur === stageId ? null : stageId));
+  }
+
   function openAsset(group: AssetGroup) {
     router.push(fileReviewRoute(projectId, group.latest.stageId ?? "none", group.latest.id));
   }
@@ -357,13 +376,14 @@ export function CreativeWorkspaceTab({ projectId }: { projectId: string }) {
             props={stageView.props}
             onViewMode={stageView.setViewMode}
             onToggleProp={stageView.toggleProp}
-            onSelect={setActiveStageId}
+            onOpen={handleStageClick}
+            onManage={manageStage}
             onRename={(id, name) => stageActions.rename(id, name)}
             onArchive={requestArchiveStage}
           />
 
           {activeStage && (
-            <>
+            <div ref={stagePanelRef} className="scroll-mt-20">
                                 <Card className="flex flex-col gap-4">
                     <div className="flex flex-wrap items-center justify-between gap-3">
                       <p className="text-sm font-semibold text-foreground">Upload to &quot;{activeStage.name}&quot;</p>
@@ -453,7 +473,7 @@ export function CreativeWorkspaceTab({ projectId }: { projectId: string }) {
                     )}
                   </Card>
 
-            </>
+            </div>
           )}
         </div>
       )}

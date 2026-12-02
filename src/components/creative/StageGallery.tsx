@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { Archive, Layers, LayoutGrid, LayoutList, MoreVertical, Pencil, Play, Settings2 } from "lucide-react";
+import { Archive, Layers, LayoutGrid, LayoutList, MoreVertical, Pencil, Play, Settings2, Upload } from "lucide-react";
 import { cn } from "@/lib/utils/cn";
 import { Stage } from "@/types/stage.types";
 import { AssetStatus, ProjectFile } from "@/types/file.types";
@@ -88,13 +88,16 @@ interface GalleryProps {
   props: StageProp[];
   onViewMode: (m: StageViewMode) => void;
   onToggleProp: (k: StageProp) => void;
-  onSelect: (stageId: string | null) => void;
+  /** Click / double-click on a stage: opens its video (one asset) or its assets + upload area (none or several). */
+  onOpen: (stageId: string) => void;
+  /** Menu: open the stage's upload area and assets panel. */
+  onManage: (stageId: string) => void;
   onRename: (stageId: string, name: string) => void;
   onArchive: (stage: Stage) => void;
 }
 
 /** The stage list of the Creative Workspace: cover-picture tiles (Grid) or compact rows (List), with a settings popover for the layout and what each shows. */
-export function StageGallery({ summaries, activeStageId, viewMode, props, onViewMode, onToggleProp, onSelect, onRename, onArchive }: GalleryProps) {
+export function StageGallery({ summaries, activeStageId, viewMode, props, onViewMode, onToggleProp, onOpen, onManage, onRename, onArchive }: GalleryProps) {
   return (
     <div className="flex flex-col gap-3">
       <div className="flex items-center justify-between gap-3">
@@ -105,13 +108,13 @@ export function StageGallery({ summaries, activeStageId, viewMode, props, onView
       {viewMode === "grid" ? (
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
           {summaries.map((s) => (
-            <StageTile key={s.stage.id} summary={s} props={props} isActive={activeStageId === s.stage.id} onSelect={onSelect} onRename={onRename} onArchive={onArchive} />
+            <StageTile key={s.stage.id} summary={s} props={props} isActive={activeStageId === s.stage.id} onOpen={onOpen} onManage={onManage} onRename={onRename} onArchive={onArchive} />
           ))}
         </div>
       ) : (
         <div className="flex flex-col gap-2">
           {summaries.map((s) => (
-            <StageRow key={s.stage.id} summary={s} props={props} isActive={activeStageId === s.stage.id} onSelect={onSelect} onRename={onRename} onArchive={onArchive} />
+            <StageRow key={s.stage.id} summary={s} props={props} isActive={activeStageId === s.stage.id} onOpen={onOpen} onManage={onManage} onRename={onRename} onArchive={onArchive} />
           ))}
         </div>
       )}
@@ -169,7 +172,8 @@ interface ItemProps {
   summary: StageSummary;
   props: StageProp[];
   isActive: boolean;
-  onSelect: (stageId: string | null) => void;
+  onOpen: (stageId: string) => void;
+  onManage: (stageId: string) => void;
   onRename: (stageId: string, name: string) => void;
   onArchive: (stage: Stage) => void;
 }
@@ -236,13 +240,12 @@ function StageName({ summary, onRename, isRenaming, stopRenaming }: { summary: S
   );
 }
 
-function StageMenu({ summary, onStartRename, onArchive, className, onCover }: { summary: StageSummary; onStartRename: () => void; onArchive: ItemProps["onArchive"]; className?: string; /** The trigger sits on a cover picture (light-on-dark) instead of the plain row background. */ onCover?: boolean }) {
+function StageMenu({ summary, onStartRename, onArchive, onManage, className, onCover }: { summary: StageSummary; onStartRename: () => void; onArchive: ItemProps["onArchive"]; onManage: () => void; className?: string; /** The trigger sits on a cover picture (light-on-dark) instead of the plain row background. */ onCover?: boolean }) {
   const { can } = useFeatureAccess();
   const canRename = can("stages.edit");
   const canArchive = can("stages.delete");
   const [open, setOpen] = useState(false);
   const ref = useDismissableMenu<HTMLDivElement>(open, () => setOpen(false));
-  if (!canRename && !canArchive) return null;
   return (
     <div ref={ref} className={cn("relative", className)}>
       <button
@@ -253,7 +256,10 @@ function StageMenu({ summary, onStartRename, onArchive, className, onCover }: { 
         <MoreVertical className="h-3.5 w-3.5" />
       </button>
       {open && (
-        <div className="absolute right-0 top-full z-30 mt-1 w-36 rounded-theme border border-border bg-surface py-1 shadow-soft-lg">
+        <div className="absolute right-0 top-full z-30 mt-1 w-44 rounded-theme border border-border bg-surface py-1 shadow-soft-lg">
+          <button onClick={(e) => { e.stopPropagation(); setOpen(false); onManage(); }} className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-xs text-foreground hover:bg-surface-muted">
+            <Upload className="h-3.5 w-3.5" /> Upload &amp; assets
+          </button>
           {canRename && (
             <button onClick={(e) => { e.stopPropagation(); setOpen(false); onStartRename(); }} className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-xs text-foreground hover:bg-surface-muted">
               <Pencil className="h-3.5 w-3.5" /> Rename
@@ -270,12 +276,12 @@ function StageMenu({ summary, onStartRename, onArchive, className, onCover }: { 
   );
 }
 
-function StageTile({ summary, props, isActive, onSelect, onRename, onArchive }: ItemProps) {
+function StageTile({ summary, props, isActive, onOpen, onManage, onRename, onArchive }: ItemProps) {
   const [renaming, setRenaming] = useState(false);
   const shown = props.filter((p) => p !== "status" && p !== "description");
   return (
     <div className={cn("relative flex flex-col rounded-theme border bg-surface transition-all hover:-translate-y-0.5 hover:shadow-soft", isActive ? "border-primary ring-1 ring-primary/40 shadow-soft" : "border-border")}>
-      <button onClick={() => onSelect(isActive ? null : summary.stage.id)} className="flex flex-1 flex-col text-left" aria-pressed={isActive}>
+      <button onClick={() => onOpen(summary.stage.id)} className="flex flex-1 flex-col text-left" title={summary.assetCount === 1 ? "Open this video" : "Open this stage"}>
         <Cover cover={summary.cover} className="aspect-video w-full rounded-t-theme" newComments={summary.newComments} />
         <div className="flex flex-1 flex-col gap-2 p-3">
           <StageName summary={summary} onRename={onRename} isRenaming={renaming} stopRenaming={() => setRenaming(false)} />
@@ -293,17 +299,17 @@ function StageTile({ summary, props, isActive, onSelect, onRename, onArchive }: 
           )}
         </div>
       </button>
-      <StageMenu summary={summary} onStartRename={() => setRenaming(true)} onArchive={onArchive} className="absolute right-1.5 top-1.5" onCover />
+      <StageMenu summary={summary} onStartRename={() => setRenaming(true)} onArchive={onArchive} onManage={() => onManage(summary.stage.id)} className="absolute right-1.5 top-1.5" onCover />
     </div>
   );
 }
 
-function StageRow({ summary, props, isActive, onSelect, onRename, onArchive }: ItemProps) {
+function StageRow({ summary, props, isActive, onOpen, onManage, onRename, onArchive }: ItemProps) {
   const [renaming, setRenaming] = useState(false);
   const cols = props.filter((p) => p !== "description");
   return (
     <div className={cn("flex items-center gap-1 rounded-theme border bg-surface pr-1.5 transition-colors hover:bg-surface-muted/60", isActive ? "border-primary ring-1 ring-primary/40" : "border-border")}>
-      <button onClick={() => onSelect(isActive ? null : summary.stage.id)} className="flex min-w-0 flex-1 items-center gap-3 px-3 py-2 text-left" aria-pressed={isActive}>
+      <button onClick={() => onOpen(summary.stage.id)} className="flex min-w-0 flex-1 items-center gap-3 px-3 py-2 text-left" title={summary.assetCount === 1 ? "Open this video" : "Open this stage"}>
         <Cover cover={summary.cover} className="h-11 w-16 shrink-0 rounded-theme" iconClass="h-5 w-5" newComments={0} />
         <div className="min-w-0 flex-1">
           <StageName summary={summary} onRename={onRename} isRenaming={renaming} stopRenaming={() => setRenaming(false)} />
@@ -318,7 +324,7 @@ function StageRow({ summary, props, isActive, onSelect, onRename, onArchive }: I
           ))}
         </div>
       </button>
-      <StageMenu summary={summary} onStartRename={() => setRenaming(true)} onArchive={onArchive} />
+      <StageMenu summary={summary} onStartRename={() => setRenaming(true)} onArchive={onArchive} onManage={() => onManage(summary.stage.id)} />
     </div>
   );
 }
