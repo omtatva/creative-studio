@@ -2,21 +2,17 @@
 
 import Link from "next/link";
 import { motion } from "framer-motion";
-import { Calendar, CheckSquare, MessageSquareText, Paperclip, Pin, Star } from "lucide-react";
+import { Calendar, Pin, Upload } from "lucide-react";
 import { Card } from "@/components/ui/Card";
-import { ProjectStatusBadge } from "./ProjectStatusBadge";
-import { ProjectPriorityBadge } from "./ProjectPriorityBadge";
-import { ProjectMembersAvatarGroup } from "./ProjectMembersAvatarGroup";
 import { ProjectQuickActionsMenu } from "./ProjectQuickActionsMenu";
-import { getProjectIcon } from "@/lib/constants/projectIconMap";
 import { Project } from "@/types/project.types";
 import { ProjectStatusOption, ProjectPriorityOption } from "@/types/settings.types";
 import { ProjectMetrics } from "@/hooks/useProjectMetrics";
 import { projectRoute } from "@/lib/constants/routes";
 import { formatDueDate, timeAgo } from "@/lib/utils/date";
-import { cn } from "@/lib/utils/cn";
 import { usePlatformAppearance } from "@/hooks/usePlatformAppearance";
-import { projectAccentRgb, projectHeaderBackground } from "@/lib/constants/projectAppearance";
+import { projectHeaderBackground } from "@/lib/constants/projectAppearance";
+import { VideoFrame } from "@/components/creative/VideoFrame";
 
 interface ProjectCardProps {
   project: Project;
@@ -34,20 +30,12 @@ interface ProjectCardProps {
 }
 
 /**
- * Grid-view card. Cover priority: the project's own explicit
- * coverImageUrl (set via the project form) only — never an
- * automatically-picked uploaded asset, which previously made some
- * cards render as a wall of whatever color/image a random file
- * happened to be. No cover set → the same Omtatva blue project-header
- * gradient the project page uses (projectHeaderBackground — token-based, a
- * project's own deliberately chosen color wins). File/task/
- * review counts are real aggregates from useProjectMetrics, not
- * fabricated numbers.
+ * Grid-view card. The picture, in order: the cover image chosen in the project form; else ONE still picture from the project's newest video
+ * (its thumbnail, or its first frame for files that came in without one); else, for an empty project, the project's colour with an upload mark.
+ * The bar is real: approved files out of all files in the project.
  */
 export function ProjectCard({
   project,
-  status,
-  priority,
   currentUid,
   metrics,
   onEdit,
@@ -58,54 +46,60 @@ export function ProjectCard({
   onToggleFavorite,
   onTogglePinned,
 }: ProjectCardProps) {
-  const Icon = getProjectIcon(project.icon);
   const { appearance } = usePlatformAppearance();
   const isPinned = project.pinnedBy.includes(currentUid);
-  const isFavorited = project.favoritedBy.includes(currentUid);
 
   function stop(e: React.MouseEvent) {
     e.stopPropagation();
     e.preventDefault();
   }
 
+  const cover = metrics?.cover ?? null;
+  const total = metrics?.fileCount ?? 0;
+  const approved = metrics?.approvedCount ?? 0;
+  const noun = total > 0 && metrics?.videoCount === total ? "video" : "file";
+  const newComments = metrics?.newCommentCount ?? 0;
+
   return (
     <motion.div
       initial={{ opacity: 0, y: 8 }}
       animate={{ opacity: 1, y: 0 }}
-      whileHover={{ y: -3 }}
+      whileHover={{ y: -6 }}
       transition={{ duration: 0.18 }}
     >
       <Link href={projectRoute(project.id)}>
-        <Card noPadding className="group overflow-hidden border-border transition-colors hover:border-primary/30">
-          <div className="relative h-36 w-full overflow-hidden">
+        <Card noPadding className="group overflow-hidden border-border shadow-[0_6px_0_rgb(var(--color-border)),0_18px_22px_-16px_rgb(var(--color-primary)/0.55)] transition-colors hover:border-primary/30">
+          <div className="relative h-40 w-full overflow-hidden">
             {project.coverImageUrl ? (
-              <div
-                className="absolute inset-0 bg-cover bg-center transition-transform duration-300 group-hover:scale-105"
-                style={{ backgroundImage: `url(${project.coverImageUrl})` }}
-              />
+              <div className="absolute inset-0 bg-cover bg-center transition-transform duration-300 group-hover:scale-105" style={{ backgroundImage: `url(${project.coverImageUrl})` }} />
             ) : (
-              <div className="absolute inset-0 flex items-center justify-center transition-transform duration-300 group-hover:scale-105" style={{ background: projectHeaderBackground(project, appearance) }}>
-                <Icon className="h-10 w-10 text-foreground-muted/25" />
+              <div className="absolute inset-0 transition-transform duration-300 group-hover:scale-105" style={{ background: projectHeaderBackground(project, appearance) }}>
+                {cover?.thumbnailUrl ? (
+                  // eslint-disable-next-line @next/next/no-img-element
+                  <img src={cover.thumbnailUrl} alt="" loading="lazy" className="h-full w-full object-cover" />
+                ) : cover ? (
+                  <VideoFrame file={cover} />
+                ) : (
+                  <div aria-hidden className="flex h-full items-center justify-center [perspective:500px]">
+                    <div className="relative h-16 w-24 [transform-style:preserve-3d] [transform:rotateY(-26deg)_rotateX(10deg)]">
+                      <span className="absolute inset-0 translate-x-5 -translate-y-3.5 rounded-lg bg-white/30" />
+                      <span className="absolute inset-0 translate-x-2.5 -translate-y-[7px] rounded-lg bg-white/50" />
+                      <span className="absolute inset-0 flex items-center justify-center rounded-lg bg-white text-primary shadow-[-8px_12px_16px_-8px_rgba(8,30,70,0.55)]">
+                        <Upload className="h-5 w-5" />
+                      </span>
+                    </div>
+                  </div>
+                )}
               </div>
             )}
 
-            <div className="absolute inset-0 bg-gradient-to-t from-black/35 via-transparent to-transparent" />
-
-            <div className="absolute left-3 top-3 flex h-8 w-8 items-center justify-center rounded-theme bg-cards/90 text-foreground shadow-soft backdrop-blur-glass">
-              <Icon className="h-4 w-4" style={{ color: `rgb(${projectAccentRgb(project)})` }} />
-            </div>
+            {total > 0 && (
+              <span className="absolute bottom-2.5 left-2.5 rounded-full bg-black/65 px-2.5 py-0.5 text-[11px] font-medium text-white">
+                {total} {noun}{total === 1 ? "" : "s"}
+              </span>
+            )}
 
             <div className="absolute right-3 top-3 flex items-center gap-1.5" onClick={stop}>
-              <button
-                onClick={onToggleFavorite}
-                aria-label={isFavorited ? "Unfavorite" : "Favorite"}
-                className={cn(
-                  "flex h-7 w-7 items-center justify-center rounded-full bg-cards/90 shadow-soft backdrop-blur-glass transition-colors",
-                  isFavorited ? "text-warning" : "text-foreground-muted hover:text-warning"
-                )}
-              >
-                <Star className={cn("h-3.5 w-3.5", isFavorited && "fill-current")} />
-              </button>
               {isPinned && (
                 <span className="flex h-7 w-7 items-center justify-center rounded-full bg-cards/90 text-warning shadow-soft backdrop-blur-glass">
                   <Pin className="h-3.5 w-3.5 fill-current" />
@@ -130,51 +124,24 @@ export function ProjectCard({
           <div className="p-4">
             <h3 className="truncate text-sm font-semibold text-foreground">{project.name}</h3>
 
-            <div className="mb-3 mt-1.5 flex flex-wrap items-center gap-1.5">
-              <ProjectStatusBadge status={status} />
-              <ProjectPriorityBadge priority={priority} />
+            <div className="mb-1.5 mt-3 h-1.5 w-full overflow-hidden rounded-full bg-surface-muted">
+              <div className="h-full rounded-full bg-success transition-all" style={{ width: `${total ? Math.round((approved / total) * 100) : 0}%` }} />
             </div>
 
-            <div className="mb-3 h-1.5 w-full overflow-hidden rounded-full bg-surface-muted">
-              <div
-                className="h-full rounded-full transition-all"
-                style={{ width: `${project.progress}%`, backgroundColor: `rgb(${projectAccentRgb(project)})` }}
-              />
-            </div>
-
-            <div className="mb-2.5 flex items-center justify-between gap-2">
-              <ProjectMembersAvatarGroup members={project.members} max={3} />
-              {metrics && (
-                <div className="flex items-center gap-2.5 text-xs text-foreground-muted">
-                  <span className="flex items-center gap-1">
-                    <Paperclip className="h-3 w-3" />
-                    {metrics.fileCount}
-                  </span>
-                  <span className="flex items-center gap-1">
-                    <CheckSquare className="h-3 w-3" />
-                    {metrics.taskCount}
-                  </span>
-                  {metrics.pendingReviewCount > 0 && (
-                    <span className="flex items-center gap-1 text-warning">
-                      <MessageSquareText className="h-3 w-3" />
-                      {metrics.pendingReviewCount}
-                    </span>
-                  )}
-                </div>
-              )}
-            </div>
-
-            <div className="flex items-center justify-between text-xs text-foreground-muted">
-              {project.dueDate ? (
-                <span className="flex items-center gap-1">
-                  <Calendar className="h-3.5 w-3.5" />
-                  {formatDueDate(project.dueDate)}
-                </span>
+            <div className="flex items-center justify-between gap-2 text-xs text-foreground-muted">
+              <span>{total === 0 ? `No ${noun}s yet` : `${approved} of ${total} approved`}</span>
+              {newComments > 0 ? (
+                <span className="font-medium text-error">{newComments} new comment{newComments === 1 ? "" : "s"}</span>
               ) : (
-                <span />
+                <span>Updated {timeAgo(project.updatedAt)}</span>
               )}
-              <span>Updated {timeAgo(project.updatedAt)}</span>
             </div>
+            {project.dueDate && (
+              <p className="mt-1.5 flex items-center gap-1 text-xs text-foreground-muted">
+                <Calendar className="h-3.5 w-3.5" />
+                {formatDueDate(project.dueDate)}
+              </p>
+            )}
           </div>
         </Card>
       </Link>

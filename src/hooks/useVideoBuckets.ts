@@ -13,7 +13,7 @@ export type VideoBucket = "comments" | "changes" | "review" | "progress" | "appr
 export const VIDEO_BUCKETS: VideoBucket[] = ["comments", "changes", "review", "progress", "approved"];
 
 /** Where a file stands: its workflow Status (the review screen's dropdown) first; if that was never set, the outcome of its review. */
-function bucketOf(file: ProjectFile, statuses: AssetStatusOption[]): Exclude<VideoBucket, "comments"> | null {
+export function bucketOf(file: ProjectFile, statuses: AssetStatusOption[]): Exclude<VideoBucket, "comments"> | null {
   switch (assetKeyOf(statuses, file.statusId)) {
     case "needs_changes": return "changes";
     case "needs_review":
