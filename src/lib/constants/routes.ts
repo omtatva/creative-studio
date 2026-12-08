@@ -64,12 +64,11 @@ export const ROUTES = {
 export type RouteKey = keyof typeof ROUTES;
 
 /** Project detail routes take an id, so they're built with a helper instead of a static map. */
-export function projectRoute(projectId: string, tab: ProjectTab = "overview") {
+export function projectRoute(projectId: string, tab: ProjectTab = "workspace") {
   return `/projects/${projectId}/${tab}`;
 }
 
 export type ProjectTab =
-  | "overview"
   | "workspace"
   | "tasks"
   | "board"
@@ -81,7 +80,6 @@ export type ProjectTab =
 
 /** "workspace" is the Creative Workspace/Stage tab — the primary place a team starts creative work on a project. */
 export const PROJECT_TABS: { key: ProjectTab; label: string }[] = [
-  { key: "overview", label: "Overview" },
   { key: "workspace", label: "Creative Workspace" },
   { key: "tasks", label: "Tasks" },
   { key: "board", label: "Board" },

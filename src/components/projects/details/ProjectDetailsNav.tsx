@@ -10,7 +10,7 @@ export function ProjectDetailsNav({ projectId }: { projectId: string }) {
   const pathname = usePathname();
 
   return (
-    <div className="flex gap-1 overflow-x-auto border-b border-border">
+    <div className="flex gap-1 overflow-x-auto overflow-y-hidden border-b border-border">
       {PROJECT_TABS.map((tab) => {
         const href = projectRoute(projectId, tab.key);
         const isActive = pathname === href;

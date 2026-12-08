@@ -1,33 +1,24 @@
 "use client";
 
 import { useState } from "react";
-import { Calendar, Pencil } from "lucide-react";
-import { Card } from "@/components/ui/Card";
-import { ProjectStatusBadge } from "@/components/projects/ProjectStatusBadge";
-import { ProjectPriorityBadge } from "@/components/projects/ProjectPriorityBadge";
-import { ProjectMembersAvatarGroup } from "@/components/projects/ProjectMembersAvatarGroup";
+import { Pencil } from "lucide-react";
 import { ProjectQuickActionsMenu } from "@/components/projects/ProjectQuickActionsMenu";
 import { ProjectFormModal } from "@/components/projects/ProjectFormModal";
 import { ConfirmModal } from "@/components/shared/ConfirmModal";
-import { getProjectIcon } from "@/lib/constants/projectIconMap";
-import { formatDate } from "@/lib/utils/date";
 import { useProjectDetailsContext } from "@/contexts/ProjectDetailsContext";
 import { useProjectActions } from "@/hooks/useProjectActions";
 import { useAuthContext } from "@/contexts/AuthContext";
 import { useToast } from "@/hooks/useToast";
 import { useFeatureAccess } from "@/hooks/useFeatureAccess";
-import { usePlatformAppearance } from "@/hooks/usePlatformAppearance";
-import { projectAccentRgb, projectHeaderBackground } from "@/lib/constants/projectAppearance";
 import { ProjectFormValues } from "@/lib/validations/project.schema";
 
-/** Cover + identity + quick actions for a single project. Shared by every tab via the [projectId] layout. */
+/** Name + quick actions for a single project, above its tabs. Shared by every tab via the [projectId] layout. */
 export function ProjectDetailsHeader() {
-  const { project, options } = useProjectDetailsContext();
+  const { project } = useProjectDetailsContext();
   const { firebaseUser } = useAuthContext();
   const actions = useProjectActions();
   const toast = useToast();
   const { can } = useFeatureAccess();
-  const { appearance } = usePlatformAppearance();
 
   const [isFormOpen, setIsFormOpen] = useState(false);
   const [isArchiveOpen, setIsArchiveOpen] = useState(false);
@@ -36,9 +27,6 @@ export function ProjectDetailsHeader() {
   if (!project) return null;
 
   const uid = firebaseUser?.uid ?? "";
-  const Icon = getProjectIcon(project.icon);
-  const status = options.statuses.find((s) => s.id === project.statusId);
-  const priority = options.priorities.find((p) => p.id === project.priorityId);
 
   async function handleFormSubmit(values: ProjectFormValues & { coverImageFile: File | null }) {
     const result = await actions.update(project!.id, {
@@ -62,20 +50,22 @@ export function ProjectDetailsHeader() {
 
   return (
     <>
-      <Card noPadding className="overflow-hidden">
-        <div
-          className="relative h-20 w-full sm:h-24"
-          style={
-            project.coverImageUrl
-              ? { backgroundImage: `url(${project.coverImageUrl})`, backgroundSize: "cover", backgroundPosition: "center" }
-              : { background: projectHeaderBackground(project, appearance) }
-          }
-        >
-          <div className="absolute right-3 top-3">
+      {/* One slim line: which project you are in, and its actions. The banner, icon, description and progress bar were removed on request. */}
+      <div className="flex items-center gap-2">
+        <h1 className="min-w-0 truncate text-lg font-semibold text-foreground">{project.name}</h1>
+        {can("projects.edit") && (
+          <button
+            onClick={() => setIsFormOpen(true)}
+            className="rounded-theme p-1 text-foreground-muted hover:bg-surface-muted"
+            aria-label="Edit project"
+          >
+            <Pencil className="h-3.5 w-3.5" />
+          </button>
+        )}
+        <div className="ml-auto">
             <ProjectQuickActionsMenu
               project={project}
               currentUid={uid}
-              triggerStyle="onCover"
               onEdit={() => setIsFormOpen(true)}
               onDuplicate={async () => {
                 const result = await actions.duplicate(project.id);
@@ -98,71 +88,8 @@ export function ProjectDetailsHeader() {
                 if (result.error !== null) toast.error(result.error ?? "Couldn't update pin. Please try again.");
               }}
             />
-          </div>
         </div>
-
-        <div className="p-5">
-          <div className="flex flex-wrap items-start justify-between gap-4">
-            <div className="flex items-start gap-3">
-              <div
-                className="-mt-7 flex h-14 w-14 shrink-0 items-center justify-center rounded-theme border-4 border-surface bg-surface shadow-soft"
-                style={{ backgroundColor: `rgb(${projectAccentRgb(project)} / 0.12)` }}
-              >
-                <Icon className="h-6 w-6" style={{ color: `rgb(${projectAccentRgb(project)})` }} />
-              </div>
-              <div>
-                <div className="flex items-center gap-2">
-                  <h1 className="text-lg font-semibold text-foreground">{project.name}</h1>
-                  {can("projects.edit") && (
-                    <button
-                      onClick={() => setIsFormOpen(true)}
-                      className="rounded-theme p-1 text-foreground-muted hover:bg-surface-muted"
-                      aria-label="Edit project"
-                    >
-                      <Pencil className="h-3.5 w-3.5" />
-                    </button>
-                  )}
-                </div>
-                <p className="mt-0.5 max-w-xl text-sm text-foreground-muted">
-                  {project.description || "No description yet."}
-                </p>
-                <div className="mt-2 flex flex-wrap items-center gap-1.5">
-                  <ProjectStatusBadge status={status} />
-                  <ProjectPriorityBadge priority={priority} />
-                  {project.tags.map((tag) => (
-                    <span key={tag} className="rounded-full bg-surface-muted px-2 py-0.5 text-xs text-foreground-muted">
-                      #{tag}
-                    </span>
-                  ))}
-                </div>
-              </div>
-            </div>
-
-            <div className="flex flex-col items-end gap-2">
-              <ProjectMembersAvatarGroup members={project.members} max={5} />
-              {project.dueDate && (
-                <span className="flex items-center gap-1 text-xs text-foreground-muted">
-                  <Calendar className="h-3.5 w-3.5" />
-                  Due {formatDate(project.dueDate)}
-                </span>
-              )}
-            </div>
-          </div>
-
-          <div className="mt-4">
-            <div className="mb-1 flex items-center justify-between text-xs text-foreground-muted">
-              <span>Progress</span>
-              <span>{project.progress}%</span>
-            </div>
-            <div className="h-2 w-full overflow-hidden rounded-full bg-surface-muted">
-              <div
-                className="h-full rounded-full transition-all"
-                style={{ width: `${project.progress}%`, backgroundColor: `rgb(${projectAccentRgb(project)})` }}
-              />
-            </div>
-          </div>
-        </div>
-      </Card>
+      </div>
 
       <ProjectFormModal
         isOpen={isFormOpen}

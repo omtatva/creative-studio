@@ -16,6 +16,7 @@ import { pickFilesWithHandles } from "@/lib/uploads/fileHandles";
 import { UploadProgressList } from "./UploadProgressList";
 import { useProjectUploads, useUploads } from "@/contexts/UploadContext";
 import { ConfirmModal } from "@/components/shared/ConfirmModal";
+import { Modal } from "@/components/ui/Modal";
 import { useFiles } from "@/hooks/useFiles";
 import { useStages } from "@/hooks/useStages";
 import { useFileActions } from "@/hooks/useFileActions";
@@ -85,14 +86,7 @@ export function CreativeWorkspaceTab({ projectId }: { projectId: string }) {
   const [isDeletingAsset, setIsDeletingAsset] = useState(false);
   const [moveToStageId, setMoveToStageId] = useState<string>("");
   const uploadInputRef = useRef<HTMLInputElement>(null);
-  const stagePanelRef = useRef<HTMLDivElement>(null);
   const migratedOrphansRef = useRef(false);
-
-  // If the review workspace's "Back" button linked here with ?stage=, pre-select that stage's filter.
-  useEffect(() => {
-    const fromQuery = new URLSearchParams(window.location.search).get("stage");
-    if (fromQuery) setActiveStageId(fromQuery);
-  }, []);
 
   // One-time, idempotent cleanup for assets uploaded before every
   // upload was guaranteed a stage (see fileService.uploadProjectFile).
@@ -126,13 +120,6 @@ export function CreativeWorkspaceTab({ projectId }: { projectId: string }) {
     })();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isLoadingFiles, isLoadingStages, files, stages, projectId]);
-
-  // Opening a stage's panel (it sits below the stage list) brings it into view.
-  useEffect(() => {
-    if (!activeStageId) return;
-    const id = requestAnimationFrame(() => stagePanelRef.current?.scrollIntoView({ behavior: "smooth", block: "start" }));
-    return () => cancelAnimationFrame(id);
-  }, [activeStageId]);
 
   const groups = useMemo(() => groupAssetVersions(files), [files]);
 
@@ -298,11 +285,12 @@ export function CreativeWorkspaceTab({ projectId }: { projectId: string }) {
   function handleStageClick(stageId: string) {
     const inStage = groups.filter((g) => g.latest.stageId === stageId);
     if (inStage.length === 1 && inStage[0]) openAsset(inStage[0]);
-    else manageStage(stageId, true);
+    else manageStage(stageId);
   }
 
-  function manageStage(stageId: string, toggle = false) {
-    setActiveStageId((cur) => (toggle && cur === stageId ? null : stageId));
+  /** Opens the stage's upload + assets popup. It is only shown when asked for. */
+  function manageStage(stageId: string) {
+    setActiveStageId(stageId);
   }
 
   function openAsset(group: AssetGroup) {
@@ -382,11 +370,16 @@ export function CreativeWorkspaceTab({ projectId }: { projectId: string }) {
             onArchive={requestArchiveStage}
           />
 
-          {activeStage && (
-            <div ref={stagePanelRef} className="scroll-mt-20">
-                                <Card className="flex flex-col gap-4">
-                    <div className="flex flex-wrap items-center justify-between gap-3">
-                      <p className="text-sm font-semibold text-foreground">Upload to &quot;{activeStage.name}&quot;</p>
+          {/* Upload + this stage's assets, shown only when asked for: closing it leaves the stage list exactly as it was. Uploads keep running after it closes. */}
+          <Modal
+            isOpen={Boolean(activeStage)}
+            onClose={() => { if (!deleteAssetTarget) setActiveStageId(null); }}
+            title={activeStage ? `Upload to "${activeStage.name}"` : ""}
+            className="max-h-[90vh] max-w-4xl overflow-y-auto"
+          >
+            {activeStage && (
+              <div className="flex flex-col gap-4">
+                    <div className="flex flex-wrap items-center justify-end gap-3">
                       {canUpload && (
                         <Button size="sm" onClick={() => void pickFilesWithHandles({ multiple: true, accept: ACCEPTED_FILE_INPUT }).then((files) => (files === null ? uploadInputRef.current?.click() : files.length ? handleFiles(files) : undefined))}>
                           <Upload className="h-4 w-4" />
@@ -471,10 +464,9 @@ export function CreativeWorkspaceTab({ projectId }: { projectId: string }) {
                         ))}
                       </div>
                     )}
-                  </Card>
-
-            </div>
-          )}
+              </div>
+            )}
+          </Modal>
         </div>
       )}
 

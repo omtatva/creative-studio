@@ -224,7 +224,7 @@ export default function SuperAdminCustomerDetailPage({ params }: { params: Promi
           <div className="flex flex-col gap-2">
             {projects.map((project) => (
               <div key={project.id} className="flex items-center justify-between gap-3 rounded-theme border border-border bg-surface p-3">
-                <Link href={projectRoute(project.id, "overview")} className="min-w-0 flex-1 hover:underline">
+                <Link href={projectRoute(project.id)} className="min-w-0 flex-1 hover:underline">
                   <div className="flex items-center gap-2">
                     <p className="truncate text-sm font-medium text-foreground">{project.name}</p>
                     {project.isArchived && <Badge variant="default">Archived</Badge>}
