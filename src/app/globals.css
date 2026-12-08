@@ -159,3 +159,9 @@ body {
 ::selection {
   background-color: rgb(var(--color-primary) / 0.25);
 }
+
+/* Dashboard banner: the stacked video frames float gently (switched off by motion-safe: for people who reduce motion). */
+@keyframes feedo-bob {
+  0%, 100% { translate: 0 0; }
+  50% { translate: 0 -6px; }
+}

@@ -21,12 +21,17 @@ export function StorageUsage() {
           <CardTitle>Storage Usage</CardTitle>
           <HardDrive className="h-4 w-4 text-foreground-muted" />
         </CardHeader>
-        <div className="h-2 w-full overflow-hidden rounded-full bg-surface-muted">
-          <div className="h-full rounded-full bg-primary transition-all" style={{ width: `${percent}%` }} />
+        <div className="flex items-center gap-4">
+          <div
+            className="flex h-14 w-14 shrink-0 items-center justify-center rounded-full shadow-[0_5px_0_rgb(var(--color-primary)/0.3)]"
+            style={{ background: `conic-gradient(rgb(var(--color-primary)) 0 ${percent}%, rgb(var(--color-border)) 0)` }}
+          >
+            <span className="flex h-9 w-9 items-center justify-center rounded-full bg-surface text-[11px] font-medium text-foreground">{limit ? `${Math.round(percent)}%` : "∞"}</span>
+          </div>
+          <p className="text-xs text-foreground-muted">
+            {entitlements ? `${formatFileLimit(used)} of ${limit ? formatFileLimit(limit) : "unlimited"} used` : "Loading..."}
+          </p>
         </div>
-        <p className="mt-2 text-xs text-foreground-muted">
-          {entitlements ? `${formatFileLimit(used)} of ${limit ? formatFileLimit(limit) : "unlimited"} used` : "Loading..."}
-        </p>
       </Card>
     </Link>
   );

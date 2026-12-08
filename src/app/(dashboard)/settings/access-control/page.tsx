@@ -20,9 +20,8 @@ import { SidebarConfigSettings, FieldSecuritySettings } from "@/types/settings.t
 import { TaskActor } from "@/types/task.types";
 
 const WIDGET_LABELS: Record<string, string> = {
-  welcomeBanner: "Welcome banner", analyticsCards: "Analytics cards", recentProjects: "Recent projects",
-  pendingReviews: "Pending reviews", myTasks: "My tasks", recentActivity: "Recent activity",
-  aiActivity: "AI activity", quickActions: "Quick actions", storageUsage: "Storage usage",
+  welcomeBanner: "Welcome banner", analyticsCards: "Status cards and video pipeline", recentProjects: "Recent projects",
+  pendingReviews: "What needs attention", myTasks: "My tasks", quickActions: "Banner buttons (upload, new project)", storageUsage: "Storage usage",
 };
 
 const FIELD_TOGGLES: { key: keyof FieldSecuritySettings; label: string; wired: boolean }[] = [
@@ -163,7 +162,8 @@ function AccessControlPageContent() {
 
       <SettingsSection title="Dashboard widgets" description="Hide individual dashboard widgets workspace-wide.">
         <div className="flex flex-col gap-3">
-          {sidebarDraft.widgets.map((widget) => (
+          {/* workspaces saved before the dashboard redesign may still list widgets that no longer exist */}
+          {sidebarDraft.widgets.filter((w) => w.key in WIDGET_LABELS).map((widget) => (
             <ToggleSwitch
               key={widget.key}
               checked={!widget.isHidden}

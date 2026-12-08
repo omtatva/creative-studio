@@ -5,19 +5,18 @@ import { FolderKanban, Plus } from "lucide-react";
 import { Card, CardHeader, CardTitle } from "@/components/ui/Card";
 import { EmptyState } from "@/components/ui/EmptyState";
 import { Button } from "@/components/ui/Button";
-import { ProjectStatusBadge } from "@/components/projects/ProjectStatusBadge";
-import { ProjectMembersAvatarGroup } from "@/components/projects/ProjectMembersAvatarGroup";
 import { getProjectIcon } from "@/lib/constants/projectIconMap";
 import { useProjects } from "@/hooks/useProjects";
-import { useProjectOptions } from "@/hooks/useProjectOptions";
 import { projectRoute, ROUTES } from "@/lib/constants/routes";
 import { useFeatureAccess } from "@/hooks/useFeatureAccess";
-import { projectAccentRgb } from "@/lib/constants/projectAppearance";
+import { projectHeaderBackground } from "@/lib/constants/projectAppearance";
+import { usePlatformAppearance } from "@/hooks/usePlatformAppearance";
+import type { AssetGroup } from "@/lib/utils/assetVersions";
 
 /** Now backed by the live, workspace-scoped project list (see useProjects) instead of a static placeholder. */
-export function RecentProjects() {
+export function RecentProjects({ groups }: { groups: AssetGroup[] }) {
+  const { appearance } = usePlatformAppearance();
   const { allProjectsForCounts, isLoading } = useProjects();
-  const { options } = useProjectOptions();
   const { can } = useFeatureAccess();
   const recent = allProjectsForCounts.filter((p) => !p.isArchived).slice(0, 4);
 
@@ -55,27 +54,22 @@ export function RecentProjects() {
           }
         />
       ) : (
-        <div className="flex flex-col divide-y divide-border">
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
           {recent.map((project) => {
             const Icon = getProjectIcon(project.icon);
-            const status = options.statuses.find((s) => s.id === project.statusId);
+            const count = groups.filter((g) => g.latest.projectId === project.id).length;
             return (
               <Link
                 key={project.id}
                 href={projectRoute(project.id)}
-                className="flex items-center gap-3 py-3 first:pt-0 last:pb-0 hover:opacity-80"
+                className="relative overflow-hidden rounded-theme text-white shadow-[4px_5px_0_rgb(var(--color-border))] transition-transform hover:-translate-y-1"
+                style={{ background: projectHeaderBackground(project, appearance) }}
               >
-                <div
-                  className="flex h-9 w-9 shrink-0 items-center justify-center rounded-theme"
-                  style={{ backgroundColor: `rgb(${projectAccentRgb(project)} / 0.12)` }}
-                >
-                  <Icon className="h-4.5 w-4.5" style={{ color: `rgb(${projectAccentRgb(project)})` }} />
-                </div>
-                <div className="min-w-0 flex-1">
-                  <p className="truncate text-sm font-medium text-foreground">{project.name}</p>
-                  <ProjectStatusBadge status={status} />
-                </div>
-                <ProjectMembersAvatarGroup members={project.members} max={3} />
+                <span className="block bg-black/25 p-3.5">
+                  <Icon className="h-5 w-5" />
+                  <span className="mt-2 block truncate text-sm font-semibold">{project.name}</span>
+                  <span className="block text-xs text-white/85">{count} video{count === 1 ? "" : "s"} &amp; files</span>
+                </span>
               </Link>
             );
           })}

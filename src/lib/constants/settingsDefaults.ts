@@ -80,7 +80,7 @@ export const DEFAULT_SIDEBAR_CONFIG: SidebarConfigSettings = {
     "team", "calendar", "activity", "notifications", "aiStudio", "settings",
   ].map((key, order) => ({ key, label: null, isHidden: false, isDisabled: false, order })),
   widgets: [
-    "welcomeBanner", "analyticsCards", "recentProjects", "pendingReviews", "myTasks", "recentActivity", "aiActivity", "quickActions", "storageUsage",
+    "welcomeBanner", "analyticsCards", "recentProjects", "pendingReviews", "myTasks", "quickActions", "storageUsage",
   ].map((key) => ({ key, isHidden: false })),
 };
 
