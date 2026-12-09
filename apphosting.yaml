@@ -24,7 +24,8 @@ runConfig:
   #   secret: mySecretRef
 
 # Video processing (backend-mediated, Option 1): enables ONLY the authenticated internal callback routes
-# /api/internal/video-processing/*. VIDEO_PROCESSOR_JOB stays unset, so uploads are not queued and no job is started.
+# /api/internal/video-processing/*, and (step 7) starts the video-processor job for every finished upload: thumbnail, and a playback proxy for
+# heavy videos. Rollback: remove VIDEO_PROCESSOR_JOB and VIDEO_PROCESSOR_REGION and push (nothing is queued without VIDEO_PROCESSOR_JOB).
 env:
   - variable: VIDEO_PROCESSOR_CALLER
     value: feedo-video-processor@creative-studio-176c0.iam.gserviceaccount.com
@@ -37,3 +38,9 @@ env:
   - variable: NEXT_PUBLIC_MULTIPART_UPLOADS
     value: "1"
     availability: [BUILD, RUNTIME]
+  - variable: VIDEO_PROCESSOR_JOB
+    value: feedo-video-processor
+    availability: [RUNTIME]
+  - variable: VIDEO_PROCESSOR_REGION
+    value: asia-south1
+    availability: [RUNTIME]
