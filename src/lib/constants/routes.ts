@@ -59,6 +59,7 @@ export const ROUTES = {
   activity: "/activity",
   notifications: "/notifications",
   aiStudio: "/ai-studio",
+  subtitles: "/subtitles",
 } as const;
 
 export type RouteKey = keyof typeof ROUTES;

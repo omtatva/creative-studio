@@ -18,6 +18,7 @@ import {
   Bell,
   Sparkles as AIIcon,
   Settings,
+  Captions,
   ShieldCheck,
   ChevronsLeft,
   ChevronsRight,
@@ -62,6 +63,7 @@ const NAV_ITEMS = [
   { key: "activity", href: ROUTES.activity, label: "Activity", icon: Activity },
   { key: "notifications", href: ROUTES.notifications, label: "Notifications", icon: Bell },
   { key: "aiStudio", href: ROUTES.aiStudio, label: "AI Studio", icon: AIIcon },
+  { key: "subtitles", href: ROUTES.subtitles, label: "Subtitles", icon: Captions },
   { key: "settings", href: ROUTES.settings, label: "Settings", icon: Settings },
 ];
 
@@ -108,6 +110,8 @@ export function Sidebar() {
     // (A platform Super Admin has no members doc in a customer workspace but administers it —
     // canAdministerWorkspace = Owner/Admin OR Super Admin.)
     settings: !isLoadingRole && !canAdministerWorkspace,
+    // Subtitle jobs are for owners and admins (the server checks the same thing)
+    subtitles: isLoadingRole || !canAdministerWorkspace,
   };
 
   // Per-workspace branding (settings.branding.logoUrl), NOT the app's
@@ -131,7 +135,7 @@ export function Sidebar() {
         label: config?.label || item.label,
         isHidden: (config?.isHidden ?? false) || (forcedHidden[item.key] ?? false),
         isDisabled: config?.isDisabled ?? false,
-        order: config?.order ?? 999,
+        order: config?.order ?? (item.key === "subtitles" ? 11.5 : 999), // a workspace saved before this item existed: just above Settings
       };
     })
     .filter((item) => !item.isHidden)
