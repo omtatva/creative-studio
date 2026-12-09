@@ -1,0 +1,388 @@
+import os
+import sys
+import tempfile
+import unittest
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
+
+from subtitle_worker import episodes as ep
+from subtitle_worker import runner, sheet
+from subtitle_worker.google import GoogleStore, _item
+from subtitle_worker.store import DriveItem
+
+FOLDER = "application/vnd.google-apps.folder"
+
+
+def item(id, name, mime="video/mp4", size=100, modified="2026-12-01T00:00:00Z", parent=None):
+    return DriveItem(id, name, mime, size, modified, parent)
+
+
+class FakeStore:
+    """A tiny in-memory Drive + Sheets. Records every upload; never deletes."""
+
+    def __init__(self):
+        self.children: dict[str, list[DriveItem]] = {}
+        self.files: dict[str, bytes] = {}
+        self.docs: dict[str, str] = {}
+        self.tabs = {"S1": {"Tracker": []}}
+        self.uploads: list[tuple[str, str, str | None]] = []
+        self.next = 0
+        self.downloads: list[str] = []
+
+    def list_children(self, folder_id):
+        return list(self.children.get(folder_id, []))
+
+    def download(self, file_id, dest):
+        self.downloads.append(file_id)
+        with open(dest, "wb") as f:
+            f.write(self.files.get(file_id, b"video-bytes"))
+
+    def export_text(self, file_id):
+        return self.docs[file_id]
+
+    def ensure_folder(self, parent_id, name):
+        for it in self.children.get(parent_id, []):
+            if it.is_folder and it.name == name:
+                return it.id
+        self.next += 1
+        fid = f"folder{self.next}"
+        self.children.setdefault(parent_id, []).append(item(fid, name, FOLDER, 0))
+        return fid
+
+    def upload(self, parent_id, path, name, mime, replace_id=None):
+        self.next += 1
+        self.uploads.append((parent_id, name, replace_id))
+        up = item(replace_id or f"up{self.next}", name, mime, os.path.getsize(path))
+        if not replace_id:
+            self.children.setdefault(parent_id, []).append(up)
+        return up
+
+    def sheet_tabs(self, sheet_id):
+        return list(self.tabs[sheet_id])
+
+    def sheet_values(self, sheet_id, tab):
+        return self.tabs[sheet_id][tab]
+
+
+class FakeFeedo:
+    """The few server behaviours the runner depends on, in memory."""
+
+    def __init__(self, cfg):
+        self.cfg = cfg
+        self.eps: dict[int, dict] = {}
+        self.calls: list[str] = []
+        self.cancelled = False
+
+    def config(self, job_id):
+        return self.cfg
+
+    def register(self, job_id, items):
+        self.calls.append("register")
+        for i in items:
+            self.eps.setdefault(i["episode"], {**i, "claimId": None, "attempts": 0, "result": None})
+        return {"ok": True}
+
+    def claim(self, job_id, worker_id):
+        if self.cancelled:
+            return {"ok": True, "claim": None, "cancelled": True}
+        for n in sorted(self.eps):
+            e = self.eps[n]
+            if e["status"] == "waiting":
+                e["status"], e["attempts"], e["claimId"] = "running", e["attempts"] + 1, f"c{n}x" + "a" * 16
+                return {"ok": True, "claim": {"episodeId": f"ep_{n}", "episode": n, "name": e["name"], "claimId": e["claimId"], "attempts": e["attempts"]}}
+        return {"ok": True, "claim": None, "waitingForRegistration": not self.eps}
+
+    def heartbeat(self, job_id, episode_id, claim_id):
+        return {"ok": True, "cancelled": self.cancelled}
+
+    def complete(self, job_id, episode_id, claim_id, result):
+        e = self.eps[int(episode_id[3:])]
+        e["status"], e["result"] = result["status"], result
+        return {"ok": True}
+
+    def fail(self, job_id, episode_id, claim_id, reason):
+        e = self.eps[int(episode_id[3:])]
+        e["status"], e["reason"] = ("failed" if e["attempts"] >= 3 else "waiting"), reason
+        return {"ok": True}
+
+
+class FakePipeline:
+    """Stands in for the heavy speech + ffmpeg pipeline: writes the files it would, and returns what it would."""
+
+    def __init__(self, outcomes=None, boom=()):
+        self.outcomes, self.boom, self.calls = outcomes or {}, set(boom), []
+
+    def run(self, video, script, mode, out_dir, name, style="yellow", expect_seconds=None, threads=4, also_srt=False, **kw):
+        self.calls.append(dict(mode=mode, name=name, style=style, expect=expect_seconds, script=script, also_srt=also_srt, threads=threads))
+        if name in self.boom:
+            raise RuntimeError("ffmpeg exploded")
+        os.makedirs(out_dir, exist_ok=True)
+        status = self.outcomes.get(name, "ok")
+        base = {"name": name, "mode": mode, "status": status, "reasons": [], "files": [], "timings": {"total_s": 12.5}, "source": {"seconds": 528.5}}
+        if status == "flagged":
+            draft = os.path.join(out_dir, f"{name}.draft.srt")
+            with open(draft, "w") as fh:
+                fh.write("1\n00:00:00,000 --> 00:00:01,000\nx\n")
+            return {**base, "reasons": ["script matches only 4.9% of what is said"], "script": {"match_pct": 4.9}, "files": [draft]}
+        files = []
+        if mode in ("srt", "burn") and (mode == "srt" or also_srt):
+            p = os.path.join(out_dir, f"{name}.srt")
+            with open(p, "w") as fh:
+                fh.write("1\n00:00:00,000 --> 00:00:01,000\nhi\n")
+            files.append(p)
+        if mode in ("resize", "burn"):
+            p = os.path.join(out_dir, f"{name}.mp4")
+            with open(p, "wb") as fh:
+                fh.write(b"v" * 64)
+            files.append(p)
+        return {**base, "script": {"match_pct": 98.8}, "files": files}
+
+
+SHEET_ROWS = [
+    ["Some notes"], [],
+    ["Show Name", "Episode No.", "Script Link", "Episode Duration"],
+    ["Heir in Hiding", "1", "https://docs.google.com/document/d/DOC1aaaaaaaaaaaaaaaa/edit", "8:48"],
+    ["Heir in Hiding", "2", "https://docs.google.com/document/d/DOC2aaaaaaaaaaaaaaaa/edit", "528"],
+    ["Heir in Hiding", "3", "", "9:10"],
+    ["Heir in Hiding", "4", "https://docs.google.com/document/d/DOC4aaaaaaaaaaaaaaaa/edit", "9:00"],
+    ["Heir in Hiding", "5", "https://docs.google.com/document/d/DOC5aaaaaaaaaaaaaaaa/edit", "9:00"],
+    ["Another Show (DC)", "1", "https://docs.google.com/document/d/OTHERaaaaaaaaaaaaaaaaa/edit", "9:00"],
+]
+
+
+def make_world(redo=False, mode="burn", episodes=(1, 5), also_srt=False):
+    st = FakeStore()
+    st.tabs["S1"] = {"Notes": [["nothing here"]], "Tracker": SHEET_ROWS}
+    st.children["ROOT"] = [
+        item("v1", "EP 1.mp4", modified="2026-12-01T10:00:00Z"),
+        item("v1old", "EP 1 (old).mp4", modified="2026-11-01T10:00:00Z"),
+        item("v2", "Ep_02.mov", "video/quicktime"),
+        item("v3", "EP 3 raw.mp4"),
+        item("v10", "EP 10.mp4"),               # not episode 1
+        item("sub", "raw", FOLDER, 0),
+        item("fin", "Finals", FOLDER, 0),
+        item("n", "notes.txt", "text/plain"),
+    ]
+    st.children["sub"] = [item("v5", "5.mp4")]   # a video one level down
+    st.children["fin"] = [item("f2", "EP 2.mp4")]  # episode 2 already delivered
+    for n in range(1, 6):
+        st.docs[f"DOC{n}aaaaaaaaaaaaaaaa"] = "script text"
+    cfg = {"status": "running", "showName": "Heir in Hiding", "sheetId": "S1", "folderId": "ROOT", "mode": mode, "style": "yellow",
+           "episodeFrom": episodes[0], "episodeTo": episodes[1], "episodes": None, "alsoSrt": also_srt, "redo": redo, "parallel": 4}
+    return st, cfg
+
+
+class Sheet(unittest.TestCase):
+    def test_parse(self):
+        rows = sheet.parse_tracker(SHEET_ROWS, "Heir in Hiding")
+        self.assertEqual([r.episode for r in rows], [1, 2, 3, 4, 5])
+        self.assertEqual([r.seconds for r in rows][:3], [528.0, 528.0, 550.0])
+        self.assertEqual(rows[0].script_file_id, "DOC1aaaaaaaaaaaaaaaa")
+        self.assertIsNone(rows[2].script_file_id)
+        self.assertIsNone(sheet.parse_tracker([["a", "b"], ["1", "2"]], "x"))
+        self.assertEqual(len(sheet.parse_tracker(SHEET_ROWS, "Another Show")), 1)  # a bracketed part of the name is ignored
+
+    def test_durations(self):
+        self.assertEqual([sheet.parse_duration(x) for x in ("8:48", "00:08:48", "528", 528, "", None, "abc")], [528.0, 528.0, 528.0, 528.0, None, None, None])
+
+
+class Episodes(unittest.TestCase):
+    def test_pick_video_by_name(self):
+        st, _ = make_world()
+        files = ep.walk(st, "ROOT", {"fin"})
+        self.assertEqual(ep.pick_video(files, 1).id, "v1")      # newest of the two EP 1 files
+        self.assertEqual(ep.pick_video(files, 2).id, "v2")      # 'Ep_02.mov'
+        self.assertEqual(ep.pick_video(files, 5).id, "v5")      # '5.mp4' in a sub folder
+        self.assertEqual(ep.pick_video(files, 10).id, "v10")
+        self.assertIsNone(ep.pick_video(files, 4))               # no video for it
+        self.assertIsNone(ep.pick_video(files, 100))             # 'EP 10' is not episode 100... and 1 is not 10
+        self.assertNotIn("f2", [f.id for f in files])            # the finals folder is not searched for sources
+
+    def test_final_detection(self):
+        fin = [item("f2", "EP 2.mp4"), item("x", "EP 12.mp4")]
+        self.assertTrue(ep.final_exists(fin, 2, "EP 2"))
+        self.assertFalse(ep.final_exists(fin, 1, "EP 1"))
+        self.assertFalse(ep.final_exists(fin, 1, "EP 1"))
+        self.assertTrue(ep.final_exists(fin, 12, "EP 12"))
+
+
+class Runner(unittest.TestCase):
+    def test_register_statuses(self):
+        st, cfg = make_world(episodes=(1, 5))
+        f = FakeFeedo(cfg)
+        runner.register_all(f, "J", cfg, runner.build_index(st, cfg), "EP {ep}")
+        self.assertEqual({n: e["status"] for n, e in f.eps.items()}, {1: "waiting", 2: "ok", 3: "waiting", 4: "no_video", 5: "waiting"})
+        self.assertIn("left untouched", f.eps[2]["reasons"][0])
+
+    def test_redo_makes_a_delivered_episode_waiting_again(self):
+        st, cfg = make_world(redo=True, episodes=(2, 2))
+        f = FakeFeedo(cfg)
+        runner.register_all(f, "J", cfg, runner.build_index(st, cfg), "EP {ep}")
+        self.assertEqual(f.eps[2]["status"], "waiting")
+
+    def test_a_range_limits_which_episodes_are_registered(self):
+        st, cfg = make_world(episodes=(4, 5))
+        f = FakeFeedo(cfg)
+        runner.register_all(f, "J", cfg, runner.build_index(st, cfg), "EP {ep}")
+        self.assertEqual(sorted(f.eps), [4, 5])
+
+    def test_burn_delivers_to_finals_and_reports(self):
+        st, cfg = make_world(episodes=(1, 1), also_srt=True)
+        f, p = FakeFeedo(cfg), FakePipeline()
+        n = runner.run_task(st, f, "J", 0, "w", pipeline=p)
+        self.assertEqual(n, 1)
+        self.assertEqual([(u[0], u[1]) for u in st.uploads], [("fin", "EP 1.srt"), ("fin", "EP 1.mp4")])
+        r = f.eps[1]["result"]
+        self.assertEqual((r["status"], r["matchPct"], r["seconds"]), ("ok", 98.8, 528.5))
+        self.assertEqual([(o["kind"], o["name"]) for o in r["outputs"]], [("srt", "EP 1.srt"), ("video", "EP 1.mp4")])
+        self.assertTrue(all(o["driveFileId"] for o in r["outputs"]))
+        self.assertEqual(p.calls[0]["expect"], 528.0)             # the sheet's length is passed to the checks
+        self.assertEqual(st.downloads, ["v1"])                    # the NEWEST EP 1 file was the source
+
+    def test_nothing_is_ever_overwritten_unless_redo(self):
+        st, cfg = make_world(episodes=(2, 2))
+        st.children["fin"] = []                       # no final yet, so episode 2 is waiting ...
+        f = FakeFeedo(cfg)
+        runner.run_task(st, f, "J", 0, "w", pipeline=FakePipeline())
+        st.children["fin"] = [item("late", "EP 2.mp4")]  # ... and one appears while it is being worked on
+        f2 = FakeFeedo(cfg); idx = runner.build_index(st, {**cfg, "episodes": [2]}); idx.finals = []
+        res = runner.process_episode(st, cfg, idx, {"episode": 2}, "EP {ep}", "Finals", pipeline=FakePipeline())
+        self.assertEqual([u for u in st.uploads if u[2] is not None], [])  # no replace
+        self.assertTrue(any("left untouched" in x for x in res["reasons"]))
+
+    def test_redo_replaces_in_place_keeping_the_drive_id(self):
+        st, cfg = make_world(redo=True, episodes=(2, 2))
+        f = FakeFeedo(cfg)
+        runner.run_task(st, f, "J", 0, "w", pipeline=FakePipeline())
+        self.assertEqual(st.uploads, [("fin", "EP 2.mp4", "f2")])
+
+    def test_flagged_episode_uploads_nothing_and_keeps_the_reason(self):
+        st, cfg = make_world(episodes=(1, 1))
+        f = FakeFeedo(cfg)
+        runner.run_task(st, f, "J", 0, "w", pipeline=FakePipeline({"EP 1": "flagged"}))
+        r = f.eps[1]["result"]
+        self.assertEqual((r["status"], st.uploads), ("flagged", []))
+        self.assertIn("4.9%", r["reasons"][0])
+        self.assertEqual([(o["kind"], o["driveFileId"]) for o in r["outputs"]], [("draft_srt", None)])
+
+    def test_no_script_link_is_flagged_not_failed(self):
+        st, cfg = make_world(episodes=(3, 3))
+        f, p = FakeFeedo(cfg), FakePipeline()
+        runner.run_task(st, f, "J", 0, "w", pipeline=p)
+        self.assertEqual(f.eps[3]["result"]["status"], "flagged")
+        self.assertIn("No script link", f.eps[3]["result"]["reasons"][0])
+        self.assertEqual(p.calls, [])
+
+    def test_resize_needs_no_script(self):
+        st, cfg = make_world(mode="resize", episodes=(3, 3))
+        f, p = FakeFeedo(cfg), FakePipeline()
+        runner.run_task(st, f, "J", 0, "w", pipeline=p)
+        self.assertEqual((f.eps[3]["result"]["status"], p.calls[0]["script"]), ("ok", None))
+        self.assertEqual(st.uploads[0][1], "EP 3.mp4")
+
+    def test_a_crash_is_reported_and_the_next_episode_still_runs(self):
+        st, cfg = make_world(episodes=(1, 5))
+        f = FakeFeedo(cfg)
+        runner.run_task(st, f, "J", 0, "w", pipeline=FakePipeline(boom={"EP 1"}))
+        self.assertIn("ffmpeg exploded", f.eps[1]["reason"])
+        self.assertEqual(f.eps[1]["status"], "failed" if f.eps[1]["attempts"] >= 3 else f.eps[1]["status"])
+        self.assertEqual(f.eps[3]["status"], "flagged")          # 3 has no script link
+        self.assertEqual(f.eps[5]["status"], "ok")               # and 5 was still delivered
+
+    def test_finals_folder_is_created_when_missing(self):
+        st, cfg = make_world(episodes=(1, 1))
+        st.children["ROOT"] = [it for it in st.children["ROOT"] if it.id != "fin"]
+        f = FakeFeedo(cfg)
+        runner.run_task(st, f, "J", 0, "w", pipeline=FakePipeline())
+        self.assertTrue(any(it.is_folder and it.name == "Finals" for it in st.children["ROOT"]))
+
+    def test_cancelled_job_stops_taking_work(self):
+        st, cfg = make_world(episodes=(1, 5))
+        f = FakeFeedo(cfg); f.cancelled = True
+        self.assertEqual(runner.run_task(st, f, "J", 0, "w", pipeline=FakePipeline()), 0)
+        self.assertEqual(st.uploads, [])
+        self.assertEqual(runner.run_task(st, FakeFeedo({**cfg, "status": "cancelled"}), "J", 0, "w", pipeline=FakePipeline()), 0)
+
+    def test_other_tasks_do_not_register(self):
+        st, cfg = make_world(episodes=(1, 1))
+        f = FakeFeedo(cfg)
+        slept = []
+        runner.run_task(st, f, "J", 3, "w", pipeline=FakePipeline(), sleep=slept.append, wait_registration_s=20)
+        self.assertNotIn("register", f.calls)
+        self.assertEqual(slept, [10, 10])                         # waited for task 0 to register, then gave up
+
+    def test_the_thread_count_reaches_the_engine(self):
+        st, cfg = make_world(episodes=(1, 1))
+        p = FakePipeline()
+        runner.run_task(st, FakeFeedo(cfg), "J", 0, "w", pipeline=p, threads=2)  # the cloud entry point passes this
+        self.assertEqual(p.calls[0]["threads"], 2)
+
+    def test_names_follow_the_pattern(self):
+        self.assertEqual([runner.episode_name(p, 7) for p in ("EP {ep}", "Ep {ep:02d}", "{ep}")], ["EP 7", "Ep 07", "7"])
+
+
+class FakeResponse:
+    def __init__(self, status=200, body=None, headers=None, content=b"x"):
+        self.status_code, self._b, self.headers, self.content, self.text = status, body or {}, headers or {}, content, str(body)
+
+    def json(self):
+        return self._b
+
+    def iter_content(self, n):
+        yield self.content
+
+
+class FakeSession:
+    def __init__(self, responses):
+        self.responses, self.calls = list(responses), []
+
+    def request(self, method, url, headers=None, timeout=None, **kw):
+        self.calls.append((method, url, {**kw, "headers": headers}))
+        return self.responses.pop(0)
+
+
+class GoogleRest(unittest.TestCase):
+    def store(self, *responses):
+        s = FakeSession(responses)
+        return GoogleStore(lambda: "TOKEN", s, sleep=lambda x: None), s
+
+    def test_list_children_pages_and_asks_for_shared_drives(self):
+        g, s = self.store(FakeResponse(200, {"files": [{"id": "a", "name": "EP 1.mp4", "mimeType": "video/mp4", "size": "5", "modifiedTime": "t"}], "nextPageToken": "p2"}), FakeResponse(200, {"files": [{"id": "b", "name": "d", "mimeType": FOLDER}]}))
+        out = g.list_children("ROOT")
+        self.assertEqual([(i.id, i.size, i.is_folder) for i in out], [("a", 5, False), ("b", 0, True)])
+        self.assertEqual(s.calls[0][2]["params"]["supportsAllDrives"], "true")
+        self.assertIn("'ROOT' in parents", s.calls[0][2]["params"]["q"])
+        self.assertEqual(s.calls[1][2]["params"]["pageToken"], "p2")
+
+    def test_retries_on_429_then_succeeds_and_gives_up_on_403(self):
+        g, s = self.store(FakeResponse(429), FakeResponse(503), FakeResponse(200, {"files": []}))
+        self.assertEqual(g.list_children("R"), [])
+        self.assertEqual(len(s.calls), 3)
+        g2, _ = self.store(FakeResponse(403, {"error": "no"}))
+        with self.assertRaises(RuntimeError):
+            g2.list_children("R")
+
+    def test_upload_resumable_creates_new_or_replaces_in_place(self):
+        with tempfile.NamedTemporaryFile(delete=False) as t:
+            t.write(b"abc"); path = t.name
+        try:
+            g, s = self.store(FakeResponse(200, headers={"Location": "https://upload/session"}), FakeResponse(200, {"id": "NEW", "name": "EP 1.mp4", "size": "3"}))
+            up = g.upload("FIN", path, "EP 1.mp4", "video/mp4")
+            self.assertEqual((up.id, s.calls[0][0], s.calls[0][2]["json"]), ("NEW", "POST", {"name": "EP 1.mp4", "parents": ["FIN"]}))
+            self.assertEqual(s.calls[1][2]["headers"]["Content-Range"], "bytes 0-2/3")
+            g, s = self.store(FakeResponse(200, headers={"Location": "https://upload/s2"}), FakeResponse(200, {"id": "OLD", "name": "EP 1.mp4", "size": "3"}))
+            up = g.upload("FIN", path, "EP 1.mp4", "video/mp4", replace_id="OLD")
+            self.assertEqual((up.id, s.calls[0][0], s.calls[0][1].endswith("/files/OLD"), "parents" in s.calls[0][2]["json"]), ("OLD", "PATCH", True, False))
+        finally:
+            os.unlink(path)
+
+    def test_sheet_range_is_quoted_and_read_only(self):
+        g, s = self.store(FakeResponse(200, {"values": [["a"]]}), FakeResponse(200, {"sheets": [{"properties": {"title": "Tracker"}}]}))
+        self.assertEqual(g.sheet_values("SID", "My Tab"), [["a"]])
+        self.assertIn("%27My%20Tab%27%21A1%3AZ3000", s.calls[0][1])
+        self.assertEqual(g.sheet_tabs("SID"), ["Tracker"])
+        self.assertTrue(all(c[0] == "GET" for c in s.calls))
+
+
+if __name__ == "__main__":
+    unittest.main()
