@@ -33,7 +33,15 @@ export function processorCallbacksConfigured(): boolean {
 export type CallerCheck = { ok: true } | { ok: false; status: number; error: string };
 
 export async function verifyProcessorCaller(request: Request): Promise<CallerCheck> {
-  const caller = process.env.VIDEO_PROCESSOR_CALLER, audience = process.env.VIDEO_PROCESSOR_AUDIENCE;
+  return verifyGoogleCaller(request, process.env.VIDEO_PROCESSOR_CALLER, process.env.VIDEO_PROCESSOR_AUDIENCE);
+}
+
+/** The subtitle worker authenticates the same way, with its own service account and audience (SUBTITLE_WORKER_CALLER / SUBTITLE_WORKER_AUDIENCE). */
+export async function verifySubtitleWorkerCaller(request: Request): Promise<CallerCheck> {
+  return verifyGoogleCaller(request, process.env.SUBTITLE_WORKER_CALLER, process.env.SUBTITLE_WORKER_AUDIENCE);
+}
+
+async function verifyGoogleCaller(request: Request, caller: string | undefined, audience: string | undefined): Promise<CallerCheck> {
   if (!caller || !audience) return { ok: false, status: 404, error: "Not found." };
   const header = request.headers.get("authorization") ?? "";
   if (!header.startsWith("Bearer ")) return { ok: false, status: 401, error: "Missing token." };

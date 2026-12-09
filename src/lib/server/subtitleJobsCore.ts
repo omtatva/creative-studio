@@ -1,0 +1,327 @@
+import type { Firestore } from "firebase-admin/firestore";
+import type { SubtitleCounts, SubtitleEpisode, SubtitleEpisodeStatus, SubtitleJob, SubtitleMode, SubtitleOutput, SubtitleStyle } from "../../types/subtitle.types";
+
+/**
+ * Subtitle jobs: one job = a show (Drive folder + tracker sheet) and a range of episodes; one episode document per episode, handed to workers one at a time.
+ * Everything here takes the Firestore instance as a parameter so it can be exercised against a real database without the Next.js server.
+ *
+ * Rules that matter:
+ *  - A worker only ever names a job and an episode it was given. Paths, ids and text it reports back are validated and length-limited here; nothing it
+ *    sends is trusted as a path or URL.
+ *  - An episode is claimed in a transaction, so two workers can never take the same one. The claim has a lease that heartbeats extend; an expired lease
+ *    puts the episode back (up to MAX_ATTEMPTS), so a crashed worker never leaves an episode stuck.
+ *  - A finished final is never overwritten unless the job was created with redo.
+ */
+
+export const JOB_ID_RE = /^[A-Za-z0-9]{16,40}$/;
+export const EPISODE_ID_RE = /^ep_\d{1,5}$/;
+export const CLAIM_ID_RE = /^[A-Za-z0-9]{16,40}$/;
+export const DRIVE_ID_RE = /^[A-Za-z0-9_-]{8,120}$/;
+export const MAX_EPISODES = 500;
+export const MAX_PARALLEL = 20;
+export const LEASE_MS = 15 * 60 * 1000;
+export const MAX_ATTEMPTS = 3;
+const MODES: SubtitleMode[] = ["srt", "resize", "burn"];
+const STYLES: SubtitleStyle[] = ["yellow", "solid", "house"];
+
+export const jobsCol = (db: Firestore) => db.collection("subtitle_jobs");
+export const episodesCol = (db: Firestore, jobId: string) => jobsCol(db).doc(jobId).collection("episodes");
+export const episodeDocId = (episode: number) => `ep_${episode}`;
+
+const nowIso = () => new Date().toISOString();
+const emptyCounts = (): SubtitleCounts => ({ total: 0, waiting: 0, no_video: 0, running: 0, ok: 0, flagged: 0, failed: 0, cancelled: 0 });
+
+/* ───────────────────────── input ───────────────────────── */
+
+/** A Google Sheets link (or a bare id) -> the sheet id. */
+export function parseSheetId(input: unknown): string | null {
+  if (typeof input !== "string") return null;
+  const s = input.trim();
+  const m = /^https:\/\/docs\.google\.com\/spreadsheets\/d\/([A-Za-z0-9_-]{20,120})(?:[/?#].*)?$/.exec(s);
+  if (m) return m[1]!;
+  return /^[A-Za-z0-9_-]{20,120}$/.test(s) ? s : null;
+}
+
+/** A Google Drive folder link (or a bare id) -> the folder id. */
+export function parseFolderId(input: unknown): string | null {
+  if (typeof input !== "string") return null;
+  const s = input.trim();
+  const m = /^https:\/\/drive\.google\.com\/(?:drive\/(?:u\/\d+\/)?)?folders\/([A-Za-z0-9_-]{10,120})(?:[/?#].*)?$/.exec(s);
+  if (m) return m[1]!;
+  return /^[A-Za-z0-9_-]{10,120}$/.test(s) ? s : null;
+}
+
+export interface JobInput {
+  showName: string;
+  sheetId: string;
+  folderId: string;
+  mode: SubtitleMode;
+  style: SubtitleStyle;
+  episodeFrom: number | null;
+  episodeTo: number | null;
+  episodes: number[] | null;
+  parallel: number;
+  alsoSrt: boolean;
+  redo: boolean;
+}
+
+const intIn = (v: unknown, lo: number, hi: number): number | null => (typeof v === "number" && Number.isInteger(v) && v >= lo && v <= hi ? v : null);
+
+export function validateJobInput(body: Record<string, unknown>): { ok: true; value: JobInput } | { ok: false; error: string } {
+  const showName = typeof body.showName === "string" ? body.showName.trim().replace(/\s+/g, " ") : "";
+  if (showName.length < 1 || showName.length > 80) return { ok: false, error: "Enter the show's name (up to 80 characters)." };
+  const sheetId = parseSheetId(body.sheetUrl);
+  if (!sheetId) return { ok: false, error: "That doesn't look like a Google Sheets link." };
+  const folderId = parseFolderId(body.folderUrl);
+  if (!folderId) return { ok: false, error: "That doesn't look like a Google Drive folder link." };
+  if (!MODES.includes(body.mode as SubtitleMode)) return { ok: false, error: "Choose what to make: SRT, resize, or resize with subtitles." };
+  const mode = body.mode as SubtitleMode;
+  const style = (STYLES.includes(body.style as SubtitleStyle) ? body.style : "yellow") as SubtitleStyle;
+
+  let episodeFrom: number | null = null, episodeTo: number | null = null, episodes: number[] | null = null;
+  if (Array.isArray(body.episodes) && body.episodes.length > 0) {
+    const list = body.episodes.map((e) => intIn(e, 1, 99999));
+    if (list.some((e) => e === null)) return { ok: false, error: "Episode numbers must be whole numbers." };
+    episodes = Array.from(new Set(list as number[])).sort((a, b) => a - b);
+    if (episodes.length > MAX_EPISODES) return { ok: false, error: `At most ${MAX_EPISODES} episodes per job.` };
+  } else {
+    episodeFrom = intIn(body.episodeFrom, 1, 99999);
+    episodeTo = intIn(body.episodeTo, 1, 99999);
+    if (episodeFrom === null || episodeTo === null || episodeTo < episodeFrom) return { ok: false, error: "Enter the first and last episode number." };
+    if (episodeTo - episodeFrom + 1 > MAX_EPISODES) return { ok: false, error: `At most ${MAX_EPISODES} episodes per job.` };
+  }
+  const parallel = body.parallel === undefined ? 10 : intIn(body.parallel, 1, MAX_PARALLEL);
+  if (parallel === null) return { ok: false, error: `Run between 1 and ${MAX_PARALLEL} episodes at a time.` };
+  return { ok: true, value: { showName, sheetId, folderId, mode, style, episodeFrom, episodeTo, episodes, parallel, alsoSrt: body.alsoSrt === true, redo: body.redo === true } };
+}
+
+/** Is this episode number inside the job's range / list? (The worker registers only what the job asked for, and the server re-checks.) */
+export function inJobScope(job: Pick<SubtitleJob, "episodeFrom" | "episodeTo" | "episodes">, episode: number): boolean {
+  if (job.episodes) return job.episodes.includes(episode);
+  return job.episodeFrom !== null && job.episodeTo !== null && episode >= job.episodeFrom && episode <= job.episodeTo;
+}
+
+/* ───────────────────────── jobs ───────────────────────── */
+
+export async function createJob(db: Firestore, workspaceId: string, actor: SubtitleJob["createdBy"], input: JobInput): Promise<SubtitleJob> {
+  const ref = jobsCol(db).doc();
+  const t = nowIso();
+  const job: SubtitleJob = { id: ref.id, workspaceId, createdBy: actor, createdAt: t, updatedAt: t, ...input, status: "queued", counts: emptyCounts(), message: null };
+  await ref.set(job);
+  return job;
+}
+
+export async function getJob(db: Firestore, jobId: string): Promise<SubtitleJob | null> {
+  const snap = await jobsCol(db).doc(jobId).get();
+  return snap.exists ? (snap.data() as SubtitleJob) : null;
+}
+
+export async function listJobs(db: Firestore, workspaceId: string, limit = 30): Promise<SubtitleJob[]> {
+  const snap = await jobsCol(db).where("workspaceId", "==", workspaceId).get();
+  return snap.docs.map((d) => d.data() as SubtitleJob).sort((a, b) => (a.createdAt < b.createdAt ? 1 : -1)).slice(0, limit);
+}
+
+export async function listEpisodes(db: Firestore, jobId: string): Promise<SubtitleEpisode[]> {
+  const snap = await episodesCol(db, jobId).get();
+  return snap.docs.map((d) => d.data() as SubtitleEpisode).sort((a, b) => a.episode - b.episode);
+}
+
+export async function setJobMessage(db: Firestore, jobId: string, message: string | null): Promise<void> {
+  await jobsCol(db).doc(jobId).update({ message, updatedAt: nowIso() });
+}
+
+/** Recount the episodes and move the job along: queued -> running once there is work, running -> done when nothing is waiting or running. */
+export async function rollup(db: Firestore, jobId: string): Promise<SubtitleJob | null> {
+  const ref = jobsCol(db).doc(jobId);
+  const eps = await episodesCol(db, jobId).get();
+  const counts = emptyCounts();
+  for (const d of eps.docs) {
+    const s = (d.data() as SubtitleEpisode).status;
+    counts.total++;
+    counts[s] = (counts[s] ?? 0) + 1;
+  }
+  return db.runTransaction(async (tx) => {
+    const snap = await tx.get(ref);
+    if (!snap.exists) return null;
+    const job = snap.data() as SubtitleJob;
+    let status = job.status;
+    if (status !== "cancelled" && status !== "failed") {
+      if (counts.total > 0 && counts.waiting + counts.running === 0) status = "done";
+      else if (counts.total > 0) status = "running";
+    }
+    const next = { ...job, counts, status, updatedAt: nowIso() };
+    tx.update(ref, { counts, status, updatedAt: next.updatedAt });
+    return next;
+  });
+}
+
+export async function cancelJob(db: Firestore, jobId: string): Promise<SubtitleJob | null> {
+  const eps = await episodesCol(db, jobId).get();
+  const batch = db.batch();
+  for (const d of eps.docs) {
+    const e = d.data() as SubtitleEpisode;
+    if (e.status === "waiting" || e.status === "no_video") batch.update(d.ref, { status: "cancelled", updatedAt: nowIso() });
+  }
+  batch.update(jobsCol(db).doc(jobId), { status: "cancelled", message: "Cancelled. Episodes already being processed finish first.", updatedAt: nowIso() });
+  await batch.commit();
+  return rollup(db, jobId);
+}
+
+/* ───────────────────────── worker side ───────────────────────── */
+
+export interface RegisterItem {
+  episode: number;
+  name: string;
+  status: "waiting" | "no_video" | "ok" | "flagged";
+  reasons?: string[];
+  seconds?: number | null;
+}
+
+const cleanText = (v: unknown, max: number): string => (typeof v === "string" ? v.replace(/[\u0000-\u001f\u007f]/g, " ").replace(/\s+/g, " ").trim().slice(0, max) : "");
+const cleanReasons = (v: unknown): string[] => (Array.isArray(v) ? v.slice(0, 5).map((r) => cleanText(r, 300)).filter(Boolean) : []);
+
+/** The worker tells us which episodes of the range exist. Creating is idempotent; an episode already past 'waiting' is never reset. */
+export async function registerEpisodes(db: Firestore, jobId: string, items: unknown): Promise<{ ok: true; created: number; skipped: number } | { ok: false; status: number; error: string }> {
+  const job = await getJob(db, jobId);
+  if (!job) return { ok: false, status: 404, error: "Unknown job." };
+  if (job.status === "cancelled") return { ok: false, status: 409, error: "This job was cancelled." };
+  if (!Array.isArray(items) || items.length === 0 || items.length > MAX_EPISODES) return { ok: false, status: 400, error: "Invalid episode list." };
+  let created = 0, skipped = 0;
+  for (const raw of items as Record<string, unknown>[]) {
+    const episode = intIn(raw?.episode, 1, 99999);
+    const status = raw?.status;
+    if (episode === null || !inJobScope(job, episode) || !(status === "waiting" || status === "no_video" || status === "ok" || status === "flagged")) { skipped++; continue; }
+    const ref = episodesCol(db, jobId).doc(episodeDocId(episode));
+    const made = await db.runTransaction(async (tx) => {
+      const cur = await tx.get(ref);
+      if (cur.exists) return false;
+      const ep: SubtitleEpisode = {
+        id: ref.id, jobId, workspaceId: job.workspaceId, episode, name: cleanText(raw.name, 120) || `EP ${episode}`, status: status as SubtitleEpisodeStatus,
+        attempts: 0, reasons: cleanReasons(raw.reasons), matchPct: null, outputs: [], seconds: typeof raw.seconds === "number" && raw.seconds >= 0 && raw.seconds < 1e6 ? raw.seconds : null,
+        timings: null, updatedAt: nowIso(),
+      };
+      tx.create(ref, ep);
+      return true;
+    });
+    if (made) created++; else skipped++;
+  }
+  await rollup(db, jobId);
+  return { ok: true, created, skipped };
+}
+
+export interface Claim { episodeId: string; episode: number; name: string; claimId: string; attempts: number }
+
+/** Hand the lowest-numbered waiting episode to a worker, or say there is nothing left. */
+export async function claimEpisode(db: Firestore, jobId: string, workerId: string, now = Date.now()): Promise<{ ok: true; claim: Claim | null; cancelled?: boolean; waitingForRegistration?: boolean } | { ok: false; status: number; error: string }> {
+  const job = await getJob(db, jobId);
+  if (!job) return { ok: false, status: 404, error: "Unknown job." };
+  if (job.status === "cancelled") return { ok: true, claim: null, cancelled: true };
+  const wid = cleanText(workerId, 60).replace(/[^A-Za-z0-9_.:-]/g, "") || "worker";
+  for (let attempt = 0; attempt < 5; attempt++) {
+    const picked = await db.runTransaction(async (tx) => {
+      const q = await tx.get(episodesCol(db, jobId).where("status", "==", "waiting").limit(25));
+      if (q.empty) return null;
+      const docs = q.docs.sort((a, b) => (a.data() as SubtitleEpisode).episode - (b.data() as SubtitleEpisode).episode);
+      const d = docs[0]!;
+      const e = d.data() as SubtitleEpisode;
+      const claimId = Array.from({ length: 24 }, () => "abcdefghijklmnopqrstuvwxyz0123456789"[Math.floor(Math.random() * 36)]).join("");
+      tx.update(d.ref, { status: "running", claimId, workerId: wid, leaseUntil: now + LEASE_MS, attempts: e.attempts + 1, startedAt: now, updatedAt: nowIso() });
+      return { episodeId: d.id, episode: e.episode, name: e.name, claimId, attempts: e.attempts + 1 } satisfies Claim;
+    });
+    if (picked) {
+      await rollup(db, jobId);
+      return { ok: true, claim: picked };
+    }
+    break;
+  }
+  const total = (await episodesCol(db, jobId).limit(1).get()).size;
+  return { ok: true, claim: null, waitingForRegistration: total === 0 };
+}
+
+type Held = { ref: FirebaseFirestore.DocumentReference; ep: SubtitleEpisode & { claimId?: string; leaseUntil?: number } };
+
+async function holdOf(db: Firestore, jobId: string, episodeId: string, claimId: string): Promise<Held | { status: number; error: string }> {
+  if (!EPISODE_ID_RE.test(episodeId) || !CLAIM_ID_RE.test(claimId)) return { status: 400, error: "Invalid ids." };
+  const ref = episodesCol(db, jobId).doc(episodeId);
+  const snap = await ref.get();
+  if (!snap.exists) return { status: 404, error: "Unknown episode." };
+  const ep = snap.data() as Held["ep"];
+  if (ep.status !== "running" || ep.claimId !== claimId) return { status: 409, error: "This claim is no longer valid." };
+  return { ref, ep };
+}
+
+export async function heartbeat(db: Firestore, jobId: string, episodeId: string, claimId: string, now = Date.now()) {
+  const h = await holdOf(db, jobId, episodeId, claimId);
+  if ("error" in h) return { ok: false as const, ...h };
+  await h.ref.update({ leaseUntil: now + LEASE_MS, updatedAt: nowIso() });
+  const job = await getJob(db, jobId);
+  return { ok: true as const, cancelled: job?.status === "cancelled" };
+}
+
+function cleanOutputs(v: unknown): SubtitleOutput[] {
+  if (!Array.isArray(v)) return [];
+  const out: SubtitleOutput[] = [];
+  for (const o of v.slice(0, 5) as Record<string, unknown>[]) {
+    const kind = o?.kind;
+    if (kind !== "video" && kind !== "srt" && kind !== "draft_srt") continue;
+    const id = typeof o.driveFileId === "string" && DRIVE_ID_RE.test(o.driveFileId) ? o.driveFileId : null;
+    out.push({ kind, name: cleanText(o.name, 200), driveFileId: id, bytes: typeof o.bytes === "number" && o.bytes >= 0 && o.bytes < 1e12 ? Math.round(o.bytes) : null });
+  }
+  return out;
+}
+
+export async function completeEpisode(db: Firestore, jobId: string, episodeId: string, claimId: string, result: Record<string, unknown>) {
+  const h = await holdOf(db, jobId, episodeId, claimId);
+  if ("error" in h) return { ok: false as const, ...h };
+  const status: SubtitleEpisodeStatus = result.status === "flagged" ? "flagged" : "ok";
+  const timings: Record<string, number> = {};
+  if (result.timings && typeof result.timings === "object") {
+    for (const [k, v] of Object.entries(result.timings as Record<string, unknown>).slice(0, 10)) if (/^[a-z_]{1,24}$/.test(k) && typeof v === "number" && Number.isFinite(v)) timings[k] = Math.round(v * 10) / 10;
+  }
+  await h.ref.update({
+    status, reasons: cleanReasons(result.reasons), outputs: cleanOutputs(result.outputs),
+    matchPct: typeof result.matchPct === "number" && result.matchPct >= 0 && result.matchPct <= 100 ? result.matchPct : null,
+    seconds: typeof result.seconds === "number" && result.seconds >= 0 && result.seconds < 1e6 ? result.seconds : h.ep.seconds,
+    timings: Object.keys(timings).length ? timings : null, claimId: null, leaseUntil: null, updatedAt: nowIso(),
+  });
+  await rollup(db, jobId);
+  return { ok: true as const };
+}
+
+/** The worker could not finish (a crash it caught, a download error). Retry up to MAX_ATTEMPTS, then mark it failed with the reason. */
+export async function failEpisode(db: Firestore, jobId: string, episodeId: string, claimId: string, reason: unknown) {
+  const h = await holdOf(db, jobId, episodeId, claimId);
+  if ("error" in h) return { ok: false as const, ...h };
+  const giveUp = h.ep.attempts >= MAX_ATTEMPTS;
+  await h.ref.update({
+    status: giveUp ? "failed" : "waiting", reasons: [cleanText(reason, 300) || "The worker stopped before finishing."],
+    claimId: null, leaseUntil: null, updatedAt: nowIso(),
+  });
+  await rollup(db, jobId);
+  return { ok: true as const, retry: !giveUp };
+}
+
+/** Episodes whose worker went quiet (lease over) go back to waiting, or fail after MAX_ATTEMPTS. Safe to call any time, by anyone. */
+export async function reconcile(db: Firestore, jobId: string, now = Date.now()): Promise<{ requeued: number; failed: number }> {
+  const snap = await episodesCol(db, jobId).where("status", "==", "running").get();
+  let requeued = 0, failed = 0;
+  for (const d of snap.docs) {
+    const e = d.data() as SubtitleEpisode & { leaseUntil?: number };
+    if ((e.leaseUntil ?? 0) > now) continue;
+    const giveUp = e.attempts >= MAX_ATTEMPTS;
+    await d.ref.update({ status: giveUp ? "failed" : "waiting", reasons: ["The worker stopped before finishing."], claimId: null, leaseUntil: null, updatedAt: nowIso() });
+    if (giveUp) failed++; else requeued++;
+  }
+  if (requeued + failed > 0) await rollup(db, jobId);
+  return { requeued, failed };
+}
+
+/** What the worker needs to know about its job (never anything about the workspace or other jobs). */
+export async function workerConfig(db: Firestore, jobId: string) {
+  const job = await getJob(db, jobId);
+  if (!job) return null;
+  return {
+    status: job.status, showName: job.showName, sheetId: job.sheetId, folderId: job.folderId, mode: job.mode, style: job.style,
+    episodeFrom: job.episodeFrom, episodeTo: job.episodeTo, episodes: job.episodes, alsoSrt: job.alsoSrt, redo: job.redo, parallel: job.parallel,
+  };
+}
