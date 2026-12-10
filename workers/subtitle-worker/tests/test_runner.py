@@ -197,6 +197,7 @@ class Sheet(unittest.TestCase):
 
     def test_durations(self):
         self.assertEqual([sheet.parse_duration(x) for x in ("8:48", "00:08:48", "528", 528, "", None, "abc")], [528.0, 528.0, 528.0, 528.0, None, None, None])
+        self.assertEqual([sheet.parse_duration(x) for x in ("9.6", 9.6, "10", "9.5")], [576.0, 576.0, 600.0, 570.0])
 
 
 class Episodes(unittest.TestCase):

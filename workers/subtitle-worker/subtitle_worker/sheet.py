@@ -22,7 +22,7 @@ def show_key(name: str) -> str:
 
 
 def parse_duration(v: object) -> float | None:
-    """'8:48', '00:08:48', '528', 528 -> seconds."""
+    """'8:48', '00:08:48', '528', 528 -> seconds; a plain number under 60 is minutes ('9.6' -> 576)."""
     if v is None:
         return None
     s = str(v).strip()
@@ -38,9 +38,10 @@ def parse_duration(v: object) -> float | None:
             sec = sec * 60 + p
         return sec
     try:
-        return float(s)
+        n = float(s)
     except ValueError:
         return None
+    return n * 60 if 0 < n < 60 else n
 
 
 def script_id(link: object) -> str | None:
