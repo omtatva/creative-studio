@@ -44,3 +44,17 @@ env:
   - variable: VIDEO_PROCESSOR_REGION
     value: asia-south1
     availability: [RUNTIME]
+  # Subtitle jobs (docs/subtitle-worker-runbook.md): the Cloud Run Job Feedo starts, and the identity/audience its callbacks must carry.
+  # Rollback: remove these four and push (jobs then just wait; the worker routes answer 404).
+  - variable: SUBTITLE_WORKER_JOB
+    value: feedo-subtitle-worker
+    availability: [RUNTIME]
+  - variable: SUBTITLE_WORKER_REGION
+    value: asia-south1
+    availability: [RUNTIME]
+  - variable: SUBTITLE_WORKER_CALLER
+    value: feedo-subtitle-worker@creative-studio-176c0.iam.gserviceaccount.com
+    availability: [RUNTIME]
+  - variable: SUBTITLE_WORKER_AUDIENCE
+    value: https://otdfeedo.omtatvadigitals.com/api/internal/subtitle-jobs
+    availability: [RUNTIME]

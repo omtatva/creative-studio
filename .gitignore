@@ -16,3 +16,4 @@ scripts/qa/large-files/job_test_snapshot.json
 scripts/qa/large-files/flow_h/
 scripts/qa/large-files/subs_h/
 workers/subtitle-worker/**/__pycache__/
+subtitle-worker-src.zip
