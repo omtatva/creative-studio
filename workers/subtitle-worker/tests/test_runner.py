@@ -318,6 +318,31 @@ class Runner(unittest.TestCase):
         self.assertEqual(f.eps[3]["status"], "flagged")          # 3 has no script link
         self.assertEqual(f.eps[5]["status"], "ok")               # and 5 was still delivered
 
+    def test_one_episode_per_task_leaves_the_rest_for_the_next_task(self):
+        st, cfg = make_world(mode="resize", episodes=(1, 5))
+        f, p = FakeFeedo(cfg), FakePipeline()
+        self.assertEqual(runner.run_task(st, f, "J", 0, "w", pipeline=p, max_episodes=1), 1)
+        self.assertEqual(len(p.calls), 1)
+        waiting = [n for n, e in f.eps.items() if e["status"] == "waiting"]
+        self.assertTrue(waiting)                                   # the others are still in the queue
+        self.assertEqual(runner.run_task(st, f, "J", 1, "w2", pipeline=p, max_episodes=1), 1)
+        self.assertEqual(len(p.calls), 2)
+
+    def test_a_platform_stop_gives_the_episode_back_and_stops_the_task(self):
+        st, cfg = make_world(mode="resize", episodes=(1, 5))
+        f = FakeFeedo(cfg)
+
+        class Taken(FakePipeline):
+            def run(self, *a, **kw):
+                raise runner.Stopping("SIGTERM")
+        with self.assertRaises(runner.Stopping):
+            runner.run_task(st, f, "J", 0, "w", pipeline=Taken())
+        first = min(f.eps)
+        self.assertEqual(f.eps[first]["status"], "waiting")       # back in the queue for another task
+        self.assertIn("taken back", f.eps[first]["reason"])
+        self.assertEqual(sum(e["attempts"] for e in f.eps.values()), 1)  # no other episode was started
+        self.assertEqual(st.uploads, [])
+
     def test_finals_folder_is_created_when_missing(self):
         st, cfg = make_world(episodes=(1, 1))
         st.children["ROOT"] = [it for it in st.children["ROOT"] if it.id != "fin"]

@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { verifyRequestAuth, AuthVerificationError } from "@/lib/server/firebaseAdmin";
 import { enforceRateLimit, RateLimitExceededError } from "@/lib/server/rateLimit";
 import { managerOf } from "@/lib/server/subtitleAccess";
-import { createJob, db, listJobs, listShows, saveShow, startSubtitleWorker, subtitleWorkerConfigured, validateJobInput } from "@/lib/server/subtitleJobs";
+import { createJob, db, listJobs, listShows, saveShow, startSubtitleWorker, subtitleWorkerConfigured, upscaleWorkerConfigured, validateJobInput } from "@/lib/server/subtitleJobs";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -23,11 +23,13 @@ export async function GET(request: NextRequest) {
   if (!workspaceId) return NextResponse.json({ error: "workspaceId is required." }, { status: 400 });
   if (!(await managerOf(a.uid, workspaceId)).ok) return NextResponse.json({ error: "Only a workspace owner or admin can use subtitle jobs." }, { status: 403 });
   const [jobs, shows] = await Promise.all([listJobs(db(), workspaceId), listShows(db(), workspaceId)]);
-  return NextResponse.json({ jobs, shows, workerConfigured: subtitleWorkerConfigured() }, { headers: { "Cache-Control": "no-store" } });
+  return NextResponse.json({ jobs, shows, workerConfigured: subtitleWorkerConfigured(), upscaleConfigured: upscaleWorkerConfigured() }, { headers: { "Cache-Control": "no-store" } });
 }
 
 /** POST { workspaceId, showName, sheetUrl, folderUrl, mode, style, episodeFrom/episodeTo | episodes, parallel, alsoSrt, redo,
- *        mode "show": finalDir, nameFormat, kbps, crop16x9, saveStyle } -> creates the job, saves the show's settings, and starts the worker. */
+ *        mode "show": finalDir, nameFormat, kbps, crop16x9, saveStyle;
+ *        modes "upscale" / "upscale_show": upscaleDir, upscaleSrtDir, upscaleNameFormat, saveStyle } -> creates the job, saves the show's settings,
+ *        and starts the worker (the GPU worker for the upscale modes). */
 export async function POST(request: NextRequest) {
   const a = await authed(request);
   if (a instanceof NextResponse) return a;

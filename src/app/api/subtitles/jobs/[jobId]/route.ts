@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { verifyRequestAuth, AuthVerificationError } from "@/lib/server/firebaseAdmin";
-import { JOB_ID_RE, cancelJob, db, getJob, listEpisodes, reconcile } from "@/lib/server/subtitleJobs";
+import { EPISODE_ID_RE, JOB_ID_RE, cancelJob, db, getJob, getProof, listEpisodes, reconcile } from "@/lib/server/subtitleJobs";
 import { managerOf } from "@/lib/server/subtitleAccess";
 
 export const runtime = "nodejs";
@@ -21,10 +21,17 @@ async function load(request: NextRequest, params: Promise<{ jobId: string }>) {
   return { job };
 }
 
-/** GET -> the job and every episode's status. Also tidies up episodes whose worker went quiet. */
+/** GET -> the job and every episode's status. Also tidies up episodes whose worker went quiet.
+ *  GET ?proof=ep_7 -> { image } the subtitle proof sheet of that episode (upscale + SRT). */
 export async function GET(request: NextRequest, { params }: { params: Promise<{ jobId: string }> }) {
   const r = await load(request, params);
   if ("error" in r) return r.error;
+  const proofOf = request.nextUrl.searchParams.get("proof");
+  if (proofOf !== null) {
+    if (!EPISODE_ID_RE.test(proofOf)) return NextResponse.json({ error: "Invalid episode." }, { status: 400 });
+    const image = await getProof(db(), r.job.id, proofOf);
+    return image ? NextResponse.json({ image }, { headers: { "Cache-Control": "private, max-age=300" } }) : NextResponse.json({ error: "No proof sheet." }, { status: 404 });
+  }
   await reconcile(db(), r.job.id).catch(() => undefined);
   const [job, episodes] = await Promise.all([getJob(db(), r.job.id), listEpisodes(db(), r.job.id)]);
   return NextResponse.json({ job, episodes }, { headers: { "Cache-Control": "no-store" } });

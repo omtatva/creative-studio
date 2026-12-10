@@ -86,3 +86,40 @@ def encode(video: str, out: str, workdir: str, overlay: tuple[str, int] | None =
 def frame_at(video: str, seconds: float, out_png: str, size: int = 1080, crop: bool = False) -> None:
     """One frame of the video at `seconds`, made square the same way the final is."""
     run_ffmpeg(["-ss", f"{max(0.0, seconds):.2f}", "-i", os.path.abspath(video), "-frames:v", "1", "-vf", square_filter(size, crop), os.path.abspath(out_png)])
+
+
+# ---- upscale finals: like the client's kit - 1080x1080, about 480 MB and never 500 MB or more, the original's audio at AAC 192k ----
+FINAL_TARGET = 480e6
+FINAL_LIMIT = 500e6
+AUDIO_KBPS = 192
+
+
+def target_kbps(seconds: float, target: float = FINAL_TARGET, audio_kbps: int = AUDIO_KBPS) -> int:
+    """Video bitrate that lands the file at about `target` bytes (1.5% kept for the container)."""
+    return max(400, min(40000, int(target * 8 * 0.985 / max(1.0, seconds) / 1000 - audio_kbps)))
+
+
+def encode_final(picture: str, audio_src: str, out: str, workdir: str, kbps: int, overlay: tuple[str, int] | None = None, threads: int = 4) -> None:
+    """picture: the enhanced 1080x1080 intermediate (no audio). The audio is the original's, re-encoded AAC 192k."""
+    args = ["-i", os.path.abspath(picture), "-i", os.path.abspath(audio_src)]
+    if overlay:
+        lst, y = overlay
+        args += ["-f", "concat", "-safe", "0", "-i", os.path.basename(lst),
+                 "-filter_complex", f"[2:v]format=rgba[s];[0:v][s]overlay=0:{y}:eof_action=pass:format=auto,format=yuv420p[v]", "-map", "[v]"]
+    else:
+        args += ["-map", "0:v:0", "-vf", "format=yuv420p"]
+    args += ["-map", "1:a:0?", "-c:v", "libx264", "-preset", "faster", "-b:v", f"{kbps}k", "-maxrate", f"{int(kbps * 1.3)}k", "-bufsize", f"{kbps * 2}k",
+             "-threads", str(threads), "-c:a", "aac", "-b:a", f"{AUDIO_KBPS}k", "-shortest", "-movflags", "+faststart", os.path.abspath(out)]
+    run_ffmpeg(args, cwd=workdir)
+
+
+def encode_to_size(picture: str, audio_src: str, out: str, workdir: str, seconds: float, overlay: tuple[str, int] | None = None, threads: int = 4,
+                   target: float = FINAL_TARGET, limit: float = FINAL_LIMIT) -> int:
+    """Encode, measure, and encode again a little lower if the file is not under `limit`. Returns the bytes written."""
+    kbps = target_kbps(seconds, target)
+    for factor in (1.0, 0.92, 0.84, 0.75):
+        encode_final(picture, audio_src, out, workdir, int(kbps * factor), overlay, threads)
+        size = os.path.getsize(out)
+        if size < limit:
+            return size
+    raise RuntimeError(f"could not get {os.path.basename(out)} under {limit / 1e6:.0f} MB")

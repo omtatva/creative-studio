@@ -9,6 +9,7 @@ export const dynamic = "force-dynamic";
 
 /**
  * POST { workspaceId, showName, sheetUrl, folderUrl, episodeFrom, episodeTo, finalDir, nameFormat, kbps, crop16x9 }
+ *   or, for an upscale preview (GPU worker, adds a before | after image): { ..., upscale: true, upscaleDir, upscaleSrtDir, upscaleNameFormat }
  *   -> starts a style preview: the worker draws the three looks on one frame of the first episode in range that has a video. Nothing is written
  *      to Drive. Poll GET /api/subtitles/previews/{id} for the images.
  */
@@ -37,6 +38,6 @@ export async function POST(request: NextRequest) {
   const input = validatePreviewInput(body);
   if (!input.ok) return NextResponse.json({ error: input.error }, { status: 400 });
   const preview = await createPreview(db(), workspaceId, uid, input.value);
-  const started = await startPreviewWorker(preview.id);
+  const started = await startPreviewWorker(preview.id, input.value.upscale === true);
   return NextResponse.json({ preview: started.ok ? preview : { ...preview, status: "failed", error: started.error ?? null } });
 }

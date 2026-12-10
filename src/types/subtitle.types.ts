@@ -7,17 +7,24 @@ import type { TaskActor } from "./task.types";
  *  - resize: a 1080x1080 copy, no subtitles
  *  - burn:   a 1080x1080 copy with subtitles, generic "Finals" folder and "EP 7" names
  *  - srt:    the .srt file only (older jobs; no longer offered)
+ *  - upscale:      the client's UpscaleKit run without subtitles: AI-enhanced 1080x1080 (about 480 MB, under 500 MB, original audio) in "Upscaled"
+ *  - upscale_show: the same plus the subtitled copy and the .srt in "Upscaled + SRT" (GPU worker)
+ * resize and burn are no longer offered (Upscale replaced them); old jobs keep showing.
  */
-export type SubtitleMode = "show" | "resize" | "burn" | "srt";
+export type SubtitleMode = "show" | "resize" | "burn" | "srt" | "upscale" | "upscale_show";
+export const UPSCALE_MODES: SubtitleMode[] = ["upscale", "upscale_show"];
+export const isUpscaleMode = (m: SubtitleMode) => m === "upscale" || m === "upscale_show";
 export type SubtitleStyle = "yellow" | "solid" | "house";
 
 /** The choices offered when starting a job. */
 export const SUBTITLE_MODES: { key: SubtitleMode; label: string; hint: string }[] = [
   { key: "show", label: "SRT", hint: "Subtitled 1080x1080 video in the show's style, in the show's finals folder." },
-  { key: "resize", label: "Resize to 1080", hint: "A 1080x1080 copy, no subtitles." },
-  { key: "burn", label: "Resize + subtitles", hint: "A 1080x1080 copy with the subtitles burned in." },
+  { key: "upscale", label: "Upscale", hint: "AI-enhanced 1080x1080, no subtitles, in the Upscaled folder." },
+  { key: "upscale_show", label: "Upscale + SRT", hint: "The upscaled video, plus a subtitled copy and the .srt, in one run." },
 ];
-export const SUBTITLE_MODE_LABEL: Record<SubtitleMode, string> = { show: "SRT", resize: "Resize to 1080", burn: "Resize + subtitles", srt: "SRT file only" };
+export const SUBTITLE_MODE_LABEL: Record<SubtitleMode, string> = {
+  show: "SRT", resize: "Resize to 1080", burn: "Resize + subtitles", srt: "SRT file only", upscale: "Upscale", upscale_show: "Upscale + SRT",
+};
 export const SUBTITLE_STYLES: { key: SubtitleStyle; label: string; name: string }[] = [
   { key: "yellow", label: "Yellow text, dark outline", name: "Yellow" },
   { key: "solid", label: "Black text on a white box", name: "Solid" },
@@ -36,7 +43,16 @@ export interface SubtitleShowSettings {
   crop16x9: boolean;
 }
 
-export interface SubtitleShow extends SubtitleShowSettings {
+/** Per-show folders and file naming of the upscale modes (the kit's "Upscaled", "Upscaled + SRT" and "Ep_7"). */
+export interface SubtitleUpscaleSettings {
+  upscaleDir: string;
+  upscaleSrtDir: string;
+  upscaleNameFormat: string;
+}
+
+export const UPSCALE_DEFAULTS: SubtitleUpscaleSettings = { upscaleDir: "Upscaled", upscaleSrtDir: "Upscaled + SRT", upscaleNameFormat: "Ep_{ep}" };
+
+export interface SubtitleShow extends SubtitleShowSettings, Partial<SubtitleUpscaleSettings> {
   id: ID;
   workspaceId: ID;
   name: string;
@@ -59,7 +75,8 @@ export interface SubtitlePreview {
   episode: number | null;
   videoName: string | null;
   line: string | null;
-  images: Partial<Record<SubtitleStyle, string>> | null;
+  /** The looks, and with an upscale preview also "upscale": the centre of the frame before | after the AI enhance. */
+  images: Partial<Record<SubtitleStyle | "upscale", string>> | null;
   error: string | null;
 }
 
@@ -108,10 +125,17 @@ export interface SubtitleJob {
   nameFormat?: string | null;
   kbps?: number | null;
   crop16x9?: boolean;
+  /** Upscale + SRT: the folder of the clean upscaled video (finalDir is then the subtitled one's). */
+  upscaleDir?: string | null;
 }
+
+/** The kit's verdict on an upscale episode: GREEN deliver · AMBER delivered, no script (names may be misspelled) · RED not delivered. */
+export type SubtitleGrade = "GREEN" | "AMBER" | "RED";
 
 export interface SubtitleOutput {
   kind: "video" | "srt" | "draft_srt";
+  /** Upscale + SRT: which folder it went to ("upscaled" = the clean video). */
+  folder?: "upscaled" | "final";
   name: string;
   driveFileId: string | null;
   bytes: number | null;
@@ -131,4 +155,9 @@ export interface SubtitleEpisode {
   seconds: number | null;
   timings: Record<string, number> | null;
   updatedAt: string;
+  /** Upscale modes only. */
+  grade?: SubtitleGrade | null;
+  warnings?: string[];
+  /** A subtitle proof sheet was made (8 frames with the line that should be on each); fetched separately. */
+  hasProof?: boolean;
 }

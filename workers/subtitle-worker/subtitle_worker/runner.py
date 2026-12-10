@@ -26,6 +26,7 @@ class Index:
     videos: list[DriveItem] = field(default_factory=list)
     finals: list[DriveItem] = field(default_factory=list)
     final_dir_id: str | None = None
+    upscale_dir_id: str | None = None
 
 
 def in_scope(cfg: dict, n: int) -> bool:
@@ -44,6 +45,16 @@ def show_settings(cfg: dict, name_pattern: str, final_dir_name: str) -> tuple[st
     if not ep.valid_name_format(fmt):
         raise ValueError(f"The file name format {fmt!r} is not usable (it needs exactly one {{ep}} or {{ep:02d}}).")
     return fmt, (cfg.get("finalDir") or final_dir_name).strip().strip("/")
+
+
+DEFAULT_UPSCALE_DIR = "Upscaled"
+
+
+def upscale_dir(cfg: dict) -> str | None:
+    """Upscale + SRT also delivers the clean upscaled video, into its own folder (the kit's "Upscaled")."""
+    if cfg.get("mode") != "upscale_show":
+        return None
+    return (cfg.get("upscaleDir") or DEFAULT_UPSCALE_DIR).strip().strip("/")
 
 
 PERMANENT = (400, 401, 403, 404)
@@ -66,7 +77,11 @@ def build_index(store: Store, cfg: dict, final_dir_name: str = ep.DEFAULT_FINAL_
     idx.rows = {r.episode: r for r in rows if in_scope(cfg, r.episode)}
     fd = ep.find_final_dir(store, idx.root_id, final_dir_name)
     idx.final_dir_id = fd.id if fd else None
-    idx.videos = ep.walk(store, idx.root_id, {fd.id} if fd else set())
+    ud_name = upscale_dir(cfg)
+    ud = ep.find_final_dir(store, idx.root_id, ud_name) if ud_name else None
+    idx.upscale_dir_id = ud.id if ud else None
+    # finals are never taken for source videos (an upscaled Ep_7.mp4 would otherwise be the newest "EP 7")
+    idx.videos = ep.walk(store, idx.root_id, {d.id for d in (fd, ud) if d})
     idx.finals = [it for it in store.list_children(fd.id) if not it.is_folder] if fd else []
     return idx
 
@@ -126,7 +141,9 @@ def process_episode(store: Store, cfg: dict, idx: Index, claim: dict, name_patte
         src = os.path.join(work, "source" + (os.path.splitext(video.name)[1] or ".mp4"))
         store.download(video.id, src)
         script = None
-        if mode != "resize":
+        if mode == "upscale_show" and not row.script_file_id:
+            pass  # AMBER: subtitles from the audio
+        elif mode not in ("resize", "upscale"):
             if not row.script_file_id:
                 return {"status": "flagged", "reasons": ["No script link in the sheet for this episode."], "outputs": [], "seconds": row.seconds}
             script = os.path.join(work, "script.txt")
@@ -144,28 +161,51 @@ def process_episode(store: Store, cfg: dict, idx: Index, claim: dict, name_patte
         res = pipeline.run(src, script, mode, out_dir, name, style=cfg.get("style") or "yellow", expect_seconds=row.seconds, threads=threads,
                            also_srt=bool(cfg.get("alsoSrt")), kbps=int(cfg.get("kbps") or 1800), crop16x9=bool(cfg.get("crop16x9")), alt_scripts=neighbours)
         report = {"status": res["status"], "reasons": res.get("reasons", []), "matchPct": (res.get("script") or {}).get("match_pct"), "seconds": res["source"]["seconds"], "timings": res.get("timings"), "outputs": []}
+        if "grade" in res:
+            from .upscale import proof_b64
+            report["grade"] = res["grade"]
+            report["warnings"] = res.get("warnings", [])
+            report["proof"] = proof_b64(res.get("proof"))
         if res["status"] != "ok":
             report["outputs"] = [{"kind": "draft_srt", "name": os.path.basename(p), "driveFileId": None, "bytes": os.path.getsize(p)} for p in res["files"] if p.endswith(".draft.srt")]
             return report
-        final_id = idx.final_dir_id or store.ensure_folder(idx.root_id, final_dir_name)
-        existing = {it.name: it for it in store.list_children(final_id) if not it.is_folder}
-        for path in res["files"]:
+        targets = res.get("targets") or [(p, "final") for p in res["files"]]
+        folders: dict[str, str] = {}
+        existing: dict[str, dict[str, DriveItem]] = {}
+
+        def folder(where: str) -> str:
+            if where not in folders:
+                if where == "upscaled":
+                    fid = idx.upscale_dir_id or store.ensure_folder(idx.root_id, upscale_dir(cfg) or DEFAULT_UPSCALE_DIR)
+                else:
+                    fid = idx.final_dir_id or store.ensure_folder(idx.root_id, final_dir_name)
+                folders[where] = fid
+                existing[where] = {it.name: it for it in store.list_children(fid) if not it.is_folder}
+            return folders[where]
+
+        for path, where in targets:
+            final_id = folder(where)
             fname = os.path.basename(path)
             kind = "srt" if fname.endswith(".srt") else "video"
-            old = existing.get(fname)
+            old = existing[where].get(fname)
             if old is not None and not cfg.get("redo"):
-                report["reasons"].append(f"{fname} already exists in the finals folder; left untouched.")
-                report["outputs"].append({"kind": kind, "name": fname, "driveFileId": old.id, "bytes": old.size})
+                report["reasons"].append(f"{fname} already exists in {'the upscaled' if where == 'upscaled' else 'the finals'} folder; left untouched.")
+                report["outputs"].append({"kind": kind, "name": fname, "driveFileId": old.id, "bytes": old.size, "folder": where})
                 continue
             up = store.upload(final_id, path, fname, MIME[kind], replace_id=old.id if old is not None else None)
-            report["outputs"].append({"kind": kind, "name": fname, "driveFileId": up.id, "bytes": up.size})
+            report["outputs"].append({"kind": kind, "name": fname, "driveFileId": up.id, "bytes": up.size, "folder": where})
         return report
 
 
-def work_loop(store: Store, feedo, job_id: str, cfg: dict, idx: Index, worker_id: str, name_pattern: str, final_dir_name: str, sleep: Callable[[float], None] = time.sleep, wait_registration_s: float = 600, pipeline=default_pipeline, heartbeat_every: float = HEARTBEAT_S, threads: int = 4) -> int:
-    """Claim and deliver episodes until none are left. Returns how many this task handled."""
+class Stopping(BaseException):  # not an Exception, so no "except Exception" on the way can swallow it
+    """The platform is taking this task's machine away (SIGTERM; for a GPU, a maintenance event): give the episode back and stop."""
+
+
+def work_loop(store: Store, feedo, job_id: str, cfg: dict, idx: Index, worker_id: str, name_pattern: str, final_dir_name: str, sleep: Callable[[float], None] = time.sleep, wait_registration_s: float = 600, pipeline=default_pipeline, heartbeat_every: float = HEARTBEAT_S, threads: int = 4, max_episodes: int = 0) -> int:
+    """Claim and deliver episodes until none are left, or until `max_episodes` (0 = no limit) are handled: the GPU job runs one episode per task,
+    so a task stays short and Cloud Run (parallelism) decides how many run at once. Returns how many this task handled."""
     done, waited = 0, 0.0
-    while True:
+    while not max_episodes or done < max_episodes:
         r = feedo.claim(job_id, worker_id)
         if r.get("cancelled"):
             break
@@ -180,6 +220,9 @@ def work_loop(store: Store, feedo, job_id: str, cfg: dict, idx: Index, worker_id
             with Heartbeat(feedo, job_id, claim["episodeId"], claim["claimId"], heartbeat_every):
                 result = process_episode(store, cfg, idx, claim, name_pattern, final_dir_name, threads=threads, pipeline=pipeline)
             feedo.complete(job_id, claim["episodeId"], claim["claimId"], result)
+        except Stopping:
+            feedo.fail(job_id, claim["episodeId"], claim["claimId"], "The cloud machine was taken back before the episode finished; it goes back in the queue.")
+            raise
         except Exception as e:  # noqa: BLE001 - whatever went wrong is reported, then the next episode is taken
             traceback.print_exc()
             feedo.fail(job_id, claim["episodeId"], claim["claimId"], explain(e), permanent=is_permanent(e))
@@ -239,7 +282,8 @@ def run_preview(store: Store, feedo, preview_id: str, pipeline=default_pipeline)
             src = os.path.join(work, "source" + (os.path.splitext(video.name)[1] or ".mp4"))
             store.download(video.id, src)
             script = store.export_text(row.script_file_id) if row.script_file_id else None
-            pv = pipeline.preview(src, os.path.join(work, "pv"), script, crop16x9=bool(cfg.get("crop16x9")))
+            extra = {"upscale": True} if cfg.get("upscale") else {}  # AI before | after, on the GPU worker only
+            pv = pipeline.preview(src, os.path.join(work, "pv"), script, crop16x9=bool(cfg.get("crop16x9")), **extra)
             images = {}
             for st, path in pv["files"].items():
                 with open(path, "rb") as f:

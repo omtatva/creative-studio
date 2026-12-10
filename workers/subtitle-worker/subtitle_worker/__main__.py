@@ -1,4 +1,4 @@
-"""python -m subtitle_worker --video V --script S --mode show|burn|resize|srt --style yellow|solid|house --out DIR --name "EP 210" [--expect-seconds N]"""
+"""python -m subtitle_worker --video V --script S --mode show|burn|resize|srt|upscale|upscale_show --style yellow|solid|house --out DIR --name "EP 210" [--expect-seconds N]"""
 import argparse
 import json
 import sys

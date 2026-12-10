@@ -1,0 +1,29 @@
+# Upscale worker image (GPU, Cloud Run jobs with an NVIDIA L4) - NOT built or pushed yet, see docs/subtitle-worker-runbook.md.
+# The same worker code as the CPU image; it also runs the AI enhance (subtitle_worker/enhance.py). The NVIDIA driver is provided by Cloud Run;
+# the CUDA libraries come with the torch wheels. Models are baked in and checked by sha256, so a task never downloads anything at run time.
+#   Real-ESRGAN realesr-general-x4v3 + wdn (BSD-3-Clause)  ·  RetinaFace Resnet50 from facexlib (MIT)  ·  faster-whisper models (MIT)
+FROM python:3.12-slim-bookworm
+RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg fonts-liberation fontconfig curl ca-certificates \
+ && rm -rf /var/lib/apt/lists/* && fc-cache -f
+WORKDIR /app
+RUN pip install --no-cache-dir torch==2.14.1 torchvision==0.29.1 --index-url https://download.pytorch.org/whl/cu126
+COPY requirements.txt requirements-gpu.txt ./
+RUN pip install --no-cache-dir -r requirements.txt \
+ && pip install --no-cache-dir --no-deps facexlib==0.3.0 \
+ && pip install --no-cache-dir $(grep -v -E '^(#|facexlib)' requirements-gpu.txt)
+ENV HF_HOME=/models ENHANCE_WEIGHTS=/models/enhance
+RUN python -c "from faster_whisper import WhisperModel; [WhisperModel(m, device='cpu', compute_type='int8') for m in ('small', 'large-v3-turbo')]"
+RUN mkdir -p /models/enhance && cd /models/enhance \
+ && curl -fsSLo realesr-general-x4v3.pth https://github.com/xinntao/Real-ESRGAN/releases/download/v0.2.5.0/realesr-general-x4v3.pth \
+ && curl -fsSLo realesr-general-wdn-x4v3.pth https://github.com/xinntao/Real-ESRGAN/releases/download/v0.2.5.0/realesr-general-wdn-x4v3.pth \
+ && curl -fsSLo detection_Resnet50_Final.pth https://github.com/xinntao/facexlib/releases/download/v0.1.0/detection_Resnet50_Final.pth \
+ && printf '%s\n' \
+    "8dc7edb9ac80ccdc30c3a5dca6616509367f05fbc184ad95b731f05bece96292  realesr-general-x4v3.pth" \
+    "1641f8c4464b9f097c9fdda5589273713f67cf59f3d909e0bd688f0cee269dca  realesr-general-wdn-x4v3.pth" \
+    "6d1de9c2944f2ccddca5f5e010ea5ae64a39845a86311af6fdf30841b0a5a16d  detection_Resnet50_Final.pth" | sha256sum -c -
+ENV HF_HUB_OFFLINE=1 PYTHONUNBUFFERED=1
+COPY subtitle_worker ./subtitle_worker
+RUN python -c "import subtitle_worker.enhance as e, facexlib.detection, torch; print('enhance ok, torch', torch.__version__)"
+RUN useradd --create-home worker && chown -R worker /app
+USER worker
+CMD ["python", "-m", "subtitle_worker.cloud"]

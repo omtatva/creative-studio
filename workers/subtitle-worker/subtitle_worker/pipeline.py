@@ -17,7 +17,8 @@ from .script_text import clean_script, read_script
 # burn:   the same picture, generic finals folder and naming
 # resize: 1080 copy, no subtitles
 # srt:    the .srt file only (older jobs)
-MODES = ("srt", "resize", "burn", "show")
+# upscale, upscale_show: AI-enhanced finals (GPU worker) - see upscale.py
+MODES = ("srt", "resize", "burn", "show", "upscale", "upscale_show")
 BURNED = ("burn", "show")
 
 
@@ -45,6 +46,10 @@ def run(video: str, script: str | None, mode: str, out_dir: str, name: str, styl
     """alt_scripts: optional callable -> {episode: script text} of the neighbouring episodes, tried when the script does not match."""
     if mode not in MODES:
         raise ValueError(f"mode must be one of {MODES}")
+    if mode in ("upscale", "upscale_show"):
+        from . import upscale
+        return upscale.run(video, script, mode, out_dir, name, style, expect_seconds, model, fallback_model, ok_pct, retry_below, retry_floor,
+                           threads, size, dur_tol, av_tol, crop16x9, alt_scripts)
     os.makedirs(out_dir, exist_ok=True)
     res: dict = {"name": name, "mode": mode, "style": style if mode in BURNED else None, "status": "ok", "reasons": [], "files": [], "timings": {}}
     t0 = time.time()
@@ -151,8 +156,10 @@ def _sample_line(script_text: str | None) -> str:
     return "I never asked you to come back here."
 
 
-def preview(video: str, out_dir: str, script_text: str | None = None, at: float = 60.0, crop16x9: bool = False, size: int = 1080, width: int = 720) -> dict:
-    """One frame of the episode with each look on it: {style: jpeg path}, plus the line used. Nothing is uploaded to Drive."""
+def preview(video: str, out_dir: str, script_text: str | None = None, at: float = 60.0, crop16x9: bool = False, size: int = 1080, width: int = 720,
+            upscale: bool = False, enhancer=None) -> dict:
+    """One frame of the episode with each look on it: {style: jpeg path}, plus the line used. Nothing is uploaded to Drive.
+    upscale: the looks are drawn on the AI-enhanced frame, and an "upscale" image shows the centre of the frame before | after."""
     os.makedirs(out_dir, exist_ok=True)
     src = media.probe(video)
     crop = crop16x9 and not src.square and media.is_wide(src)
@@ -162,6 +169,20 @@ def preview(video: str, out_dir: str, script_text: str | None = None, at: float 
     line = _sample_line(script_text)
     from PIL import Image
     base = Image.open(frame).convert("RGBA")
+    if upscale:
+        import numpy as np
+        from .enhance import shared
+        enh = enhancer or shared()
+        rgb = np.asarray(base.convert("RGB"))
+        after = Image.fromarray(enh.frame_u8(rgb))
+        c = size // 4
+        box = (c, c, size - c, size - c)
+        pair = Image.new("RGB", (2 * (size - 2 * c) + 8, size - 2 * c), "white")
+        pair.paste(base.convert("RGB").crop(box), (0, 0))
+        pair.paste(after.crop(box), (size - 2 * c + 8, 0))
+        up = os.path.join(out_dir, "upscale.jpg")
+        pair.resize((width, round(width * pair.height / pair.width)), Image.LANCZOS).save(up, quality=85)
+        base = after.convert("RGBA")
     out = {"line": line, "seconds": round(t, 1), "source": {"width": src.width, "height": src.height}, "files": {}}
     for st in STYLES:
         look = look_for(st, size, size)
@@ -171,4 +192,6 @@ def preview(video: str, out_dir: str, script_text: str | None = None, at: float 
         path = os.path.join(out_dir, f"{st}.jpg")
         im.convert("RGB").resize((width, width), Image.LANCZOS).save(path, quality=82)
         out["files"][st] = path
+    if upscale:
+        out["files"]["upscale"] = os.path.join(out_dir, "upscale.jpg")
     return out

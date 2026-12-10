@@ -23,7 +23,7 @@ const { db, state, check, mkUser, mkWorkspace, purge } = L;
   const v = C.validateJobInput(good);
   check("valid input: name tidied, ids parsed, defaults (10 parallel, no redo, no extra srt)", [v.ok, v.value?.showName, v.value?.sheetId === SHEET, v.value?.folderId === FOLDER, v.value?.parallel, v.value?.redo, v.value?.alsoSrt, v.value?.style], [true, "Heir in Hiding", true, true, 10, false, false, "solid"]);
   const bad = (o) => C.validateJobInput({ ...good, ...o }).ok;
-  check("invalid input is refused (name, links, mode, range, size, parallel)", [bad({ showName: "" }), bad({ showName: "x".repeat(81) }), bad({ sheetUrl: "nope" }), bad({ folderUrl: "nope" }), bad({ mode: "upscale" }), bad({ episodeFrom: 5, episodeTo: 2 }), bad({ episodeFrom: 1, episodeTo: 501 }), bad({ parallel: 0 }), bad({ parallel: 21 }), bad({ episodeFrom: 1.5 })], Array(10).fill(false));
+  check("invalid input is refused (name, links, mode, range, size, parallel)", [bad({ showName: "" }), bad({ showName: "x".repeat(81) }), bad({ sheetUrl: "nope" }), bad({ folderUrl: "nope" }), bad({ mode: "upscale4k" }), bad({ episodeFrom: 5, episodeTo: 2 }), bad({ episodeFrom: 1, episodeTo: 501 }), bad({ parallel: 0 }), bad({ parallel: 21 }), bad({ episodeFrom: 1.5 })], Array(10).fill(false));
   check("an episode LIST is de-duplicated and sorted; unknown style falls back to yellow", [C.validateJobInput({ ...good, episodes: [9, 3, 9, 4], episodeFrom: undefined, style: "pink" }).value.episodes, C.validateJobInput({ ...good, style: "pink" }).value.style], [[3, 4, 9], "yellow"]);
 
   // ---- job + registration
@@ -97,7 +97,7 @@ const { db, state, check, mkUser, mkWorkspace, purge } = L;
   await C.completeEpisode(db, job2.id, "ep_10", cl.claimId, { status: "ok" });
   const fin = await C.getJob(db, job2.id);
   check("job turns done when nothing is waiting or running (no_video does not hold it open)", [fin.status, fin.counts.ok, fin.counts.no_video], ["done", 1, 1]);
-  check("worker config exposes only what the worker needs", Object.keys(await C.workerConfig(db, job2.id)).sort().join(","), "alsoSrt,crop16x9,episodeFrom,episodeTo,episodes,finalDir,folderId,kbps,mode,nameFormat,parallel,redo,sheetId,showName,status,style");
+  check("worker config exposes only what the worker needs", Object.keys(await C.workerConfig(db, job2.id)).sort().join(","), "alsoSrt,crop16x9,episodeFrom,episodeTo,episodes,finalDir,folderId,kbps,mode,nameFormat,parallel,redo,sheetId,showName,status,style,upscaleDir");
 
   check("job list for a workspace is newest first and scoped to it", [(await C.listJobs(db, W)).map((j) => j.id), (await C.listJobs(db, "some-other-workspace")).length], [[job2.id, J], 0]);
   // ---- SRT mode ("show"): show settings
@@ -133,7 +133,7 @@ const { db, state, check, mkUser, mkWorkspace, purge } = L;
   const pin = C.validatePreviewInput({ ...showIn });
   check("preview input reuses the SRT checks", [pin.ok, pin.value?.finalDir, C.validatePreviewInput({ ...showIn, nameFormat: "x" }).ok], [true, "Final Video/SRT", false]);
   const pv = await C.createPreview(db, W, owner.uid, pin.value);
-  check("preview starts running; worker config has the range and finals folder only", [pv.status, Object.keys(await C.previewConfig(db, pv.id)).sort().join(",")], ["running", "crop16x9,episodeFrom,episodeTo,episodes,finalDir,folderId,mode,sheetId,showName,status"]);
+  check("preview starts running; worker config has the range and finals folder only", [pv.status, Object.keys(await C.previewConfig(db, pv.id)).sort().join(",")], ["running", "crop16x9,episodeFrom,episodeTo,episodes,finalDir,folderId,mode,sheetId,showName,status,upscale,upscaleDir"]);
   const jpg = "/9j/" + "A".repeat(100);
   check("a non-JPEG or oversized image is refused", [(await C.finishPreview(db, pv.id, { ok: true, images: { yellow: jpg, solid: "iVBORw0KGgo=", house: jpg } })).status, (await C.finishPreview(db, pv.id, { ok: true, images: { yellow: jpg, solid: "/9j/" + "A".repeat(260000), house: jpg } })).status], [400, 400]);
   await C.finishPreview(db, pv.id, { ok: true, images: { yellow: jpg, solid: jpg, house: jpg }, line: "I never\u0000 asked", episode: 3, videoName: "EP 3.mp4", extra: "x" });
@@ -146,8 +146,53 @@ const { db, state, check, mkUser, mkWorkspace, purge } = L;
   const pv3 = await C.createPreview(db, W, owner.uid, pin.value);
   check("a preview the worker never answered fails after 10 minutes", (await C.getPreview(db, pv3.id, Date.now() + 11 * 60 * 1000)).status, "failed");
 
+  // ---- Upscale and Upscale + SRT (GPU worker)
+  const upIn = { ...good, mode: "upscale_show", style: undefined, upscaleDir: " Upscaled ", upscaleSrtDir: "Upscaled + SRT", upscaleNameFormat: "Ep_{ep}", parallel: 5 };
+  const uv = C.validateJobInput(upIn);
+  check("Upscale + SRT: subtitled video -> the SRT folder, clean video -> the upscaled folder, .srt always, House by default, no bitrate",
+    [uv.ok, uv.value?.finalDir, uv.value?.upscaleDir, uv.value?.nameFormat, uv.value?.alsoSrt, uv.value?.style, uv.value?.kbps], [true, "Upscaled + SRT", "Upscaled", "Ep_{ep}", true, "house", null]);
+  const uo = C.validateJobInput({ ...upIn, mode: "upscale" });
+  check("Upscale only: one folder (the upscaled one), no .srt, no second folder", [uo.ok, uo.value?.finalDir, uo.value?.upscaleDir, uo.value?.alsoSrt], [true, "Upscaled", null, false]);
+  const ubad = (o) => C.validateJobInput({ ...upIn, ...o }).ok;
+  check("Upscale: bad settings refused (same folder twice, no {ep}, .. folder, empty folder, more than 5 at a time)",
+    [ubad({ upscaleSrtDir: "upscaled" }), ubad({ upscaleNameFormat: "Ep" }), ubad({ upscaleDir: "../x" }), ubad({ upscaleSrtDir: "" }), ubad({ parallel: 6 })], Array(5).fill(false));
+  check("Upscale: a chosen look is kept", C.validateJobInput({ ...upIn, style: "yellow" }).value.style, "yellow");
+  const uj = await C.createJob(db, W, actor, uv.value);
+  check("Upscale + SRT job config carries both folders to the worker", (({ mode, finalDir, upscaleDir, nameFormat, alsoSrt }) => [mode, finalDir, upscaleDir, nameFormat, alsoSrt])(await C.workerConfig(db, uj.id)), ["upscale_show", "Upscaled + SRT", "Upscaled", "Ep_{ep}", true]);
+  await C.registerEpisodes(db, uj.id, [1, 2, 3].map((n) => ({ episode: n, name: `Ep_${n}`, status: "waiting" })));
+  const [u1, u2, u3] = [(await C.claimEpisode(db, uj.id, "g")).claim, (await C.claimEpisode(db, uj.id, "g")).claim, (await C.claimEpisode(db, uj.id, "g")).claim];
+  await C.completeEpisode(db, uj.id, "ep_1", u1.claimId, { status: "ok", grade: "AMBER", warnings: ["No script in the sheet: subtitles are from the audio."], proof: jpg,
+    outputs: [{ kind: "video", folder: "upscaled", name: "Ep_1.mp4", driveFileId: "1AbCdEfGhIjKlMnOp", bytes: 478e6 }, { kind: "video", folder: "final", name: "Ep_1.mp4", driveFileId: "1BbCdEfGhIjKlMnOp", bytes: 479e6 }, { kind: "srt", folder: "elsewhere", name: "Ep_1.srt", driveFileId: "1CbCdEfGhIjKlMnOp", bytes: 9e3 }] });
+  const ue1 = (await db.doc(`subtitle_jobs/${uj.id}/episodes/ep_1`).get()).data();
+  check("AMBER episode: delivered with its grade, warning, the output folders (an unknown folder is dropped) and a proof sheet",
+    [ue1.status, ue1.grade, ue1.warnings.length, ue1.outputs.map((o) => o.folder ?? null), ue1.hasProof], ["ok", "AMBER", 1, ["upscaled", "final", null], true]);
+  check("the proof sheet is kept apart from the episode and served only for its own job", [(await C.getProof(db, uj.id, "ep_1"))?.startsWith("data:image/jpeg;base64,/9j/"), "proof" in ue1, await C.getProof(db, J, "ep_1"), await C.getProof(db, uj.id, "../x")], [true, false, null, null]);
+  await C.completeEpisode(db, uj.id, "ep_2", u2.claimId, { status: "ok", grade: "RED", reasons: ["Subtitle checks failed: subtitles 3 and 4 overlap"], proof: "iVBORw0KGgo=" });
+  const ue2 = (await db.doc(`subtitle_jobs/${uj.id}/episodes/ep_2`).get()).data();
+  check("RED is never shown as delivered, even if the worker said ok; a non-JPEG proof is dropped", [ue2.status, ue2.grade, ue2.hasProof, await C.getProof(db, uj.id, "ep_2")], ["flagged", "RED", false, null]);
+  await C.completeEpisode(db, uj.id, "ep_3", u3.claimId, { status: "ok", grade: "PURPLE" });
+  const ue3 = (await db.doc(`subtitle_jobs/${uj.id}/episodes/ep_3`).get()).data();
+  check("an unknown grade is ignored", [ue3.status, "grade" in ue3], ["ok", false]);
+  await C.saveShow(db, W, uv.value, true);
+  shows = await C.listShows(db, W);
+  check("an upscale run saves the upscale folders and name, and leaves the SRT run's settings and look as they were",
+    [shows.length, shows[0].upscaleDir, shows[0].upscaleSrtDir, shows[0].upscaleNameFormat, shows[0].finalDir, shows[0].nameFormat, shows[0].kbps, shows[0].style], [1, "Upscaled", "Upscaled + SRT", "Ep_{ep}", "Final Video/SRT", "Ep {ep:02d}", 6400, "house"]);
+  await C.saveShow(db, W, sv.value, false);
+  shows = await C.listShows(db, W);
+  check("a later SRT run keeps the saved upscale settings", [shows[0].upscaleDir, shows[0].upscaleNameFormat, shows[0].finalDir], ["Upscaled", "Ep_{ep}", "Final Video/SRT"]);
+  const upv = C.validatePreviewInput({ ...upIn, upscale: true, episodeFrom: 1, episodeTo: 3 });
+  const upp = await C.createPreview(db, W, owner.uid, upv.value);
+  const upc = await C.previewConfig(db, upp.id);
+  check("upscale preview: the GPU worker is told to make a before | after and to skip both upscale folders", [upv.ok, upc.mode, upc.upscale, upc.finalDir, upc.upscaleDir], [true, "upscale_show", true, "Upscaled + SRT", "Upscaled"]);
+  check("upscale preview without its before | after image is refused", (await C.finishPreview(db, upp.id, { ok: true, images: { yellow: jpg, solid: jpg, house: jpg } })).status, 400);
+  await C.finishPreview(db, upp.id, { ok: true, images: { yellow: jpg, solid: jpg, house: jpg, upscale: jpg }, episode: 1 });
+  check("upscale preview ready with four images", Object.keys((await C.getPreview(db, upp.id)).images).sort().join(","), "house,solid,upscale,yellow");
+  const plain = await C.createPreview(db, W, owner.uid, pin.value);
+  await C.finishPreview(db, plain.id, { ok: true, images: { yellow: jpg, solid: jpg, house: jpg, upscale: jpg }, episode: 1 });
+  check("an SRT preview never stores an upscale image", Object.keys((await C.getPreview(db, plain.id)).images).sort().join(","), "house,solid,yellow");
+
   console.log(state.failed ? `\n${state.failed} FAILED` : "\nALL PASSED");
   for (const d of (await db.collection("subtitle_jobs").where("workspaceId", "==", W).get()).docs) await db.recursiveDelete(d.ref);
-  for (const col of ["subtitle_shows", "subtitle_previews"]) for (const d of (await db.collection(col).where("workspaceId", "==", W).get()).docs) await d.ref.delete();
+  for (const col of ["subtitle_shows", "subtitle_previews", "subtitle_proofs"]) for (const d of (await db.collection(col).where("workspaceId", "==", W).get()).docs) await d.ref.delete();
   await purge(); process.exit(state.failed ? 1 : 0);
-})().catch(async (e) => { console.error(String(e.stack || e.message).slice(0, 1200)); try { for (const col of ["subtitle_jobs", "subtitle_shows", "subtitle_previews"]) for (const d of (await db.collection(col).get()).docs) if (String(d.data().workspaceId || "").startsWith("qa-")) await db.recursiveDelete(d.ref); await purge(); } catch {} process.exit(1); });
+})().catch(async (e) => { console.error(String(e.stack || e.message).slice(0, 1200)); try { for (const col of ["subtitle_jobs", "subtitle_shows", "subtitle_previews", "subtitle_proofs"]) for (const d of (await db.collection(col).get()).docs) if (String(d.data().workspaceId || "").startsWith("qa-")) await db.recursiveDelete(d.ref); await purge(); } catch {} process.exit(1); });

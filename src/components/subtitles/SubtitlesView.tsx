@@ -13,6 +13,7 @@ export function SubtitlesView(props: {
   shows: SubtitleShow[];
   jobs: SubtitleJob[] | null;
   workerConfigured: boolean;
+  upscaleConfigured: boolean;
   openJobId: string | null;
   episodes: SubtitleEpisode[] | null;
   isCreating: boolean;
@@ -20,7 +21,7 @@ export function SubtitlesView(props: {
   onToggle: (jobId: string) => void;
   onCancel: (jobId: string) => void;
 }) {
-  const { workspaceId, shows, jobs, workerConfigured, openJobId, episodes, isCreating, onCreate, onToggle, onCancel } = props;
+  const { workspaceId, shows, jobs, workerConfigured, upscaleConfigured, openJobId, episodes, isCreating, onCreate, onToggle, onCancel } = props;
   return (
     <div className="flex flex-col gap-6">
       <div className="flex items-start gap-3">
@@ -29,10 +30,10 @@ export function SubtitlesView(props: {
         </span>
         <div>
           <h1 className="text-xl font-semibold text-foreground">Subtitles</h1>
-          <p className="mt-0.5 text-sm text-foreground-muted">Subtitle a range of episodes in the show&apos;s look, or make 1080x1080 copies, and put the finals in the show&apos;s Drive.</p>
+          <p className="mt-0.5 text-sm text-foreground-muted">Subtitle a range of episodes in the show&apos;s look, or upscale them with AI (with or without subtitles), and put the finals in the show&apos;s Drive.</p>
         </div>
       </div>
-      <NewJobForm workspaceId={workspaceId} shows={shows} onCreate={onCreate} isCreating={isCreating} workerConfigured={workerConfigured} />
+      <NewJobForm workspaceId={workspaceId} shows={shows} onCreate={onCreate} isCreating={isCreating} workerConfigured={workerConfigured} upscaleConfigured={upscaleConfigured} />
       <div className="flex flex-col gap-3">
         <h2 className="text-xs font-semibold uppercase tracking-wide text-foreground-muted">Jobs</h2>
         {jobs === null ? (

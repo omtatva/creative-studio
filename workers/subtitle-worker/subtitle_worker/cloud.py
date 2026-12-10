@@ -1,11 +1,17 @@
-"""Entry point of the Cloud Run Job: python -m subtitle_worker.cloud   (env: JOB_ID or PREVIEW_ID, CLOUD_RUN_TASK_INDEX, FEEDO_BASE_URL, SUBTITLE_WORKER_AUDIENCE, SUBTITLE_SA_EMAIL)"""
+"""Entry point of the Cloud Run Job: python -m subtitle_worker.cloud   (env: JOB_ID or PREVIEW_ID, CLOUD_RUN_TASK_INDEX, FEEDO_BASE_URL, SUBTITLE_WORKER_AUDIENCE, SUBTITLE_SA_EMAIL,
+MAX_EPISODES_PER_TASK = 0 for no limit; Feedo sets 1 for the GPU job)"""
 import os
+import signal
 import sys
 
 from . import episodes as ep
 from .feedo import FeedoClient, metadata_token
 from .google import GoogleStore, access_token
-from .runner import run_preview, run_task
+from .runner import Stopping, run_preview, run_task
+
+
+def _stop(signum, frame):  # noqa: ARG001 - Cloud Run sends SIGTERM about 10 s before it stops the machine
+    raise Stopping("SIGTERM")
 
 
 def main() -> int:
@@ -20,8 +26,13 @@ def main() -> int:
             print("preview:", "ok" if r.get("ok") else r.get("error"))
         return 0
     job_id = os.environ["JOB_ID"]
-    done = run_task(store, feedo, job_id, task, f"task{task}-{os.getpid()}", os.environ.get("EPISODE_NAME", ep.DEFAULT_NAME), os.environ.get("FINAL_DIR_NAME", ep.DEFAULT_FINAL_DIR),
-                    threads=int(os.environ.get("WORKER_THREADS", "4")))
+    signal.signal(signal.SIGTERM, _stop)
+    try:
+        done = run_task(store, feedo, job_id, task, f"task{task}-{os.getpid()}", os.environ.get("EPISODE_NAME", ep.DEFAULT_NAME), os.environ.get("FINAL_DIR_NAME", ep.DEFAULT_FINAL_DIR),
+                        threads=int(os.environ.get("WORKER_THREADS", "4")), max_episodes=int(os.environ.get("MAX_EPISODES_PER_TASK", "0") or 0))
+    except Stopping:
+        print(f"task {task}: stopped by the platform; the episode was given back")
+        return 1  # a failed task is retried by Cloud Run (max-retries), which picks the episode up again
     print(f"task {task}: {done} episode(s) handled")
     return 0
 

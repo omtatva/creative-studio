@@ -58,3 +58,11 @@ env:
   - variable: SUBTITLE_WORKER_AUDIENCE
     value: https://otdfeedo.omtatvadigitals.com/api/internal/subtitle-jobs
     availability: [RUNTIME]
+  # Upscale / Upscale + SRT run on a separate GPU job (NVIDIA L4, asia-southeast1); same caller and audience as above. See docs/subtitle-worker-runbook.md.
+  # Rollback: remove these two and push (upscale jobs then just wait).
+  - variable: UPSCALE_WORKER_JOB
+    value: feedo-upscale-worker
+    availability: [RUNTIME]
+  - variable: UPSCALE_WORKER_REGION
+    value: asia-southeast1
+    availability: [RUNTIME]

@@ -1,7 +1,8 @@
 import { createHash } from "node:crypto";
 import type { Firestore } from "firebase-admin/firestore";
 import type {
-  SubtitleCounts, SubtitleEpisode, SubtitleEpisodeStatus, SubtitleJob, SubtitleMode, SubtitleOutput, SubtitlePreview, SubtitleShow, SubtitleShowSettings, SubtitleStyle,
+  SubtitleCounts, SubtitleEpisode, SubtitleEpisodeStatus, SubtitleGrade, SubtitleJob, SubtitleMode, SubtitleOutput, SubtitlePreview, SubtitleShow, SubtitleShowSettings, SubtitleStyle,
+  SubtitleUpscaleSettings,
 } from "../../types/subtitle.types";
 
 /**
@@ -22,16 +23,22 @@ export const CLAIM_ID_RE = /^[A-Za-z0-9]{16,40}$/;
 export const DRIVE_ID_RE = /^[A-Za-z0-9_-]{8,120}$/;
 export const MAX_EPISODES = 500;
 export const MAX_PARALLEL = 20;
+/** Each upscale episode takes one GPU; the region's GPU quota is small, so fewer run at once. */
+export const MAX_UPSCALE_PARALLEL = 5;
 export const LEASE_MS = 15 * 60 * 1000;
 export const MAX_ATTEMPTS = 3;
 export const PREVIEW_ID_RE = /^[A-Za-z0-9]{16,40}$/;
-const MODES: SubtitleMode[] = ["show", "resize", "burn", "srt"];
+const MODES: SubtitleMode[] = ["show", "resize", "burn", "srt", "upscale", "upscale_show"];
+const isUpscale = (m: SubtitleMode) => m === "upscale" || m === "upscale_show";
 const STYLES: SubtitleStyle[] = ["yellow", "solid", "house"];
 
 export const jobsCol = (db: Firestore) => db.collection("subtitle_jobs");
 export const episodesCol = (db: Firestore, jobId: string) => jobsCol(db).doc(jobId).collection("episodes");
 export const episodeDocId = (episode: number) => `ep_${episode}`;
 export const showsCol = (db: Firestore) => db.collection("subtitle_shows");
+/** Proof sheets of upscale episodes: kept out of the episode documents so listing a job stays small. Server-only (Admin SDK). */
+export const proofsCol = (db: Firestore) => db.collection("subtitle_proofs");
+export const proofDocId = (jobId: string, episodeId: string) => `${jobId}_${episodeId}`;
 export const previewsCol = (db: Firestore) => db.collection("subtitle_previews");
 
 const nowIso = () => new Date().toISOString();
@@ -73,17 +80,37 @@ export interface JobInput {
   nameFormat: string | null;
   kbps: number | null;
   crop16x9: boolean;
+  /** Upscale + SRT: the folder of the clean upscaled video. */
+  upscaleDir: string | null;
 }
 
 /** Same rule as the worker: exactly one {ep} or {ep:0Nd}, nothing else to fill in, no folders. */
 export const NAME_FORMAT_RE = /^[^{}/\\]*\{ep(?::0[1-4]d)?\}[^{}/\\]*$/;
 
 /** The show's finals folder, file naming, bitrate and 16:9 crop, checked. */
+/** A folder name inside the show folder ("Final Video/SRT" = a folder in a folder), tidied; null when unusable. */
+function cleanFolder(v: unknown): string | null {
+  const dir = typeof v === "string" ? v.trim().replace(/\s+/g, " ").replace(/\s*\/\s*/g, "/").replace(/^\/+|\/+$/g, "") : "";
+  const parts = dir.split("/");
+  if (!dir || dir.length > 120 || parts.length > 3 || parts.some((p) => !p || p === "." || p === ".." || /[\u0000-\u001f\u007f\\]/.test(p))) return null;
+  return dir;
+}
+
+/** The upscale modes' folders and file naming, checked. The two folders must differ: both finals are named the same. */
+export function validateUpscaleSettings(body: Record<string, unknown>): { ok: true; value: SubtitleUpscaleSettings } | { ok: false; error: string } {
+  const upscaleDir = cleanFolder(body.upscaleDir);
+  if (!upscaleDir) return { ok: false, error: "Enter the upscaled folder name (for example: Upscaled)." };
+  const upscaleSrtDir = cleanFolder(body.upscaleSrtDir);
+  if (!upscaleSrtDir) return { ok: false, error: "Enter the upscaled + SRT folder name (for example: Upscaled + SRT)." };
+  if (upscaleDir.toLowerCase() === upscaleSrtDir.toLowerCase()) return { ok: false, error: "The two upscale folders must be different: both videos have the same file name." };
+  const upscaleNameFormat = typeof body.upscaleNameFormat === "string" ? body.upscaleNameFormat.trim() : "";
+  if (!NAME_FORMAT_RE.test(upscaleNameFormat) || upscaleNameFormat.length > 60) return { ok: false, error: "The file name needs exactly one {ep} (or {ep:02d}), for example: Ep_{ep}." };
+  return { ok: true, value: { upscaleDir, upscaleSrtDir, upscaleNameFormat } };
+}
+
 export function validateShowSettings(body: Record<string, unknown>): { ok: true; value: SubtitleShowSettings } | { ok: false; error: string } {
-  const finalDir = typeof body.finalDir === "string" ? body.finalDir.trim().replace(/\s+/g, " ").replace(/\s*\/\s*/g, "/").replace(/^\/+|\/+$/g, "") : "";
-  const parts = finalDir.split("/");
-  if (!finalDir || finalDir.length > 120 || parts.length > 3 || parts.some((p) => !p || p === "." || p === ".." || /[\u0000-\u001f\u007f\\]/.test(p)))
-    return { ok: false, error: "Enter the finals folder name (for example: Final with SRT)." };
+  const finalDir = cleanFolder(body.finalDir);
+  if (!finalDir) return { ok: false, error: "Enter the finals folder name (for example: Final with SRT)." };
   const nameFormat = typeof body.nameFormat === "string" ? body.nameFormat.trim() : "";
   if (!NAME_FORMAT_RE.test(nameFormat) || nameFormat.length > 60) return { ok: false, error: "The file name needs exactly one {ep} (or {ep:02d}), for example: EP {ep}." };
   const kbps = body.kbps === undefined || body.kbps === null || body.kbps === "" ? 1800 : intIn(typeof body.kbps === "string" ? Number(body.kbps) : body.kbps, 500, 20000);
@@ -100,15 +127,20 @@ export function validateJobInput(body: Record<string, unknown>): { ok: true; val
   if (!sheetId) return { ok: false, error: "That doesn't look like a Google Sheets link." };
   const folderId = parseFolderId(body.folderUrl);
   if (!folderId) return { ok: false, error: "That doesn't look like a Google Drive folder link." };
-  if (!MODES.includes(body.mode as SubtitleMode)) return { ok: false, error: "Choose what to make: SRT, resize, or resize with subtitles." };
+  if (!MODES.includes(body.mode as SubtitleMode)) return { ok: false, error: "Choose what to make: SRT, Upscale, or Upscale + SRT." };
   const mode = body.mode as SubtitleMode;
   let show: SubtitleShowSettings | null = null;
+  let up: SubtitleUpscaleSettings | null = null;
   if (mode === "show") {
     const v = validateShowSettings(body);
     if (!v.ok) return v;
     show = v.value;
+  } else if (isUpscale(mode)) {
+    const v = validateUpscaleSettings(body);
+    if (!v.ok) return v;
+    up = v.value;
   }
-  const style = (STYLES.includes(body.style as SubtitleStyle) ? body.style : "yellow") as SubtitleStyle;
+  const style = (STYLES.includes(body.style as SubtitleStyle) ? body.style : mode === "upscale_show" ? "house" : "yellow") as SubtitleStyle;
 
   let episodeFrom: number | null = null, episodeTo: number | null = null, episodes: number[] | null = null;
   if (Array.isArray(body.episodes) && body.episodes.length > 0) {
@@ -122,13 +154,24 @@ export function validateJobInput(body: Record<string, unknown>): { ok: true; val
     if (episodeFrom === null || episodeTo === null || episodeTo < episodeFrom) return { ok: false, error: "Enter the first and last episode number." };
     if (episodeTo - episodeFrom + 1 > MAX_EPISODES) return { ok: false, error: `At most ${MAX_EPISODES} episodes per job.` };
   }
-  const parallel = body.parallel === undefined ? 10 : intIn(body.parallel, 1, MAX_PARALLEL);
-  if (parallel === null) return { ok: false, error: `Run between 1 and ${MAX_PARALLEL} episodes at a time.` };
+  const maxPar = up ? MAX_UPSCALE_PARALLEL : MAX_PARALLEL;
+  const parallel = body.parallel === undefined ? Math.min(10, maxPar) : intIn(body.parallel, 1, maxPar);
+  if (parallel === null) return { ok: false, error: `Run between 1 and ${maxPar} episodes at a time.` };
+  const common = { showName, sheetId, folderId, mode, style, episodeFrom, episodeTo, episodes, parallel, redo: body.redo === true };
+  if (up) {
+    // Upscale + SRT always delivers the .srt (the kit's three files); the subtitled video goes to the SRT folder, the clean one to the upscaled folder.
+    const both = mode === "upscale_show";
+    return {
+      ok: true,
+      value: { ...common, alsoSrt: both, finalDir: both ? up.upscaleSrtDir : up.upscaleDir, nameFormat: up.upscaleNameFormat, kbps: null, crop16x9: body.crop16x9 === true,
+        upscaleDir: both ? up.upscaleDir : null },
+    };
+  }
   return {
     ok: true,
     value: {
-      showName, sheetId, folderId, mode, style, episodeFrom, episodeTo, episodes, parallel, alsoSrt: body.alsoSrt === true, redo: body.redo === true,
-      finalDir: show?.finalDir ?? null, nameFormat: show?.nameFormat ?? null, kbps: show?.kbps ?? null, crop16x9: show?.crop16x9 ?? false,
+      ...common, alsoSrt: body.alsoSrt === true,
+      finalDir: show?.finalDir ?? null, nameFormat: show?.nameFormat ?? null, kbps: show?.kbps ?? null, crop16x9: show?.crop16x9 ?? false, upscaleDir: null,
     },
   };
 }
@@ -303,7 +346,8 @@ function cleanOutputs(v: unknown): SubtitleOutput[] {
     const kind = o?.kind;
     if (kind !== "video" && kind !== "srt" && kind !== "draft_srt") continue;
     const id = typeof o.driveFileId === "string" && DRIVE_ID_RE.test(o.driveFileId) ? o.driveFileId : null;
-    out.push({ kind, name: cleanText(o.name, 200), driveFileId: id, bytes: typeof o.bytes === "number" && o.bytes >= 0 && o.bytes < 1e12 ? Math.round(o.bytes) : null });
+    out.push({ kind, name: cleanText(o.name, 200), driveFileId: id, bytes: typeof o.bytes === "number" && o.bytes >= 0 && o.bytes < 1e12 ? Math.round(o.bytes) : null,
+      ...(o.folder === "upscaled" || o.folder === "final" ? { folder: o.folder } : {}) });
   }
   return out;
 }
@@ -311,7 +355,12 @@ function cleanOutputs(v: unknown): SubtitleOutput[] {
 export async function completeEpisode(db: Firestore, jobId: string, episodeId: string, claimId: string, result: Record<string, unknown>) {
   const h = await holdOf(db, jobId, episodeId, claimId);
   if ("error" in h) return { ok: false as const, ...h };
-  const status: SubtitleEpisodeStatus = result.status === "flagged" ? "flagged" : "ok";
+  const grade: SubtitleGrade | null = result.grade === "GREEN" || result.grade === "AMBER" || result.grade === "RED" ? result.grade : null;
+  const status: SubtitleEpisodeStatus = result.status === "flagged" || grade === "RED" ? "flagged" : "ok";
+  const proof = typeof result.proof === "string" && result.proof.length <= MAX_IMAGE_B64 && JPEG_B64.test(result.proof) ? result.proof : null;
+  if (proof) {
+    await proofsCol(db).doc(proofDocId(jobId, episodeId)).set({ jobId, workspaceId: h.ep.workspaceId, episodeId, image: `data:image/jpeg;base64,${proof}`, createdAt: nowIso() });
+  }
   const timings: Record<string, number> = {};
   if (result.timings && typeof result.timings === "object") {
     for (const [k, v] of Object.entries(result.timings as Record<string, unknown>).slice(0, 10)) if (/^[a-z_]{1,24}$/.test(k) && typeof v === "number" && Number.isFinite(v)) timings[k] = Math.round(v * 10) / 10;
@@ -321,6 +370,7 @@ export async function completeEpisode(db: Firestore, jobId: string, episodeId: s
     matchPct: typeof result.matchPct === "number" && result.matchPct >= 0 && result.matchPct <= 100 ? result.matchPct : null,
     seconds: typeof result.seconds === "number" && result.seconds >= 0 && result.seconds < 1e6 ? result.seconds : h.ep.seconds,
     timings: Object.keys(timings).length ? timings : null, claimId: null, leaseUntil: null, updatedAt: nowIso(),
+    ...(grade ? { grade, warnings: cleanReasons(result.warnings), hasProof: !!proof } : {}),
   });
   await rollup(db, jobId);
   return { ok: true as const };
@@ -362,7 +412,7 @@ export async function workerConfig(db: Firestore, jobId: string) {
   return {
     status: job.status, showName: job.showName, sheetId: job.sheetId, folderId: job.folderId, mode: job.mode, style: job.style,
     episodeFrom: job.episodeFrom, episodeTo: job.episodeTo, episodes: job.episodes, alsoSrt: job.alsoSrt, redo: job.redo, parallel: job.parallel,
-    finalDir: job.finalDir ?? null, nameFormat: job.nameFormat ?? null, kbps: job.kbps ?? null, crop16x9: job.crop16x9 === true,
+    finalDir: job.finalDir ?? null, nameFormat: job.nameFormat ?? null, kbps: job.kbps ?? null, crop16x9: job.crop16x9 === true, upscaleDir: job.upscaleDir ?? null,
   };
 }
 
@@ -392,14 +442,28 @@ export async function listShows(db: Firestore, workspaceId: string): Promise<Sub
 
 /** Saves the show's settings after a run; the look only when the person asked to make it the show's default. */
 export async function saveShow(db: Firestore, workspaceId: string, input: JobInput, saveStyle: boolean): Promise<void> {
-  if (input.mode !== "show" || !input.finalDir || !input.nameFormat) return;
+  const up = isUpscale(input.mode);
+  const finalDir = input.finalDir, nameFormat = input.nameFormat;
+  if ((input.mode !== "show" && !up) || !finalDir || !nameFormat) return;
   const ref = showsCol(db).doc(showDocId(workspaceId, input.showName));
   await db.runTransaction(async (tx) => {
     const prev = (await tx.get(ref)).data() as SubtitleShow | undefined;
-    const doc: SubtitleShow = {
-      id: ref.id, workspaceId, name: input.showName, finalDir: input.finalDir!, nameFormat: input.nameFormat!, kbps: input.kbps ?? 1800, crop16x9: input.crop16x9,
-      style: saveStyle ? input.style : prev?.style ?? null, sheetId: input.sheetId, folderId: input.folderId, updatedAt: nowIso(),
-    };
+    const common = { id: ref.id, workspaceId, name: input.showName, sheetId: input.sheetId, folderId: input.folderId, updatedAt: nowIso(),
+      style: saveStyle && input.mode !== "upscale" ? input.style : prev?.style ?? null };
+    let doc: SubtitleShow;
+    if (up) {
+      // the SRT run's own settings stay as they were (the defaults until a first SRT run saves them)
+      const both = input.mode === "upscale_show";
+      doc = {
+        ...common, finalDir: prev?.finalDir ?? "Final with SRT", nameFormat: prev?.nameFormat ?? "EP {ep}", kbps: prev?.kbps ?? 1800, crop16x9: prev?.crop16x9 ?? input.crop16x9,
+        upscaleDir: both ? input.upscaleDir ?? "Upscaled" : finalDir, upscaleSrtDir: both ? finalDir : prev?.upscaleSrtDir ?? "Upscaled + SRT", upscaleNameFormat: nameFormat,
+      };
+    } else {
+      doc = {
+        ...common, finalDir, nameFormat, kbps: input.kbps ?? 1800, crop16x9: input.crop16x9,
+        ...(prev?.upscaleDir ? { upscaleDir: prev.upscaleDir, upscaleSrtDir: prev.upscaleSrtDir, upscaleNameFormat: prev.upscaleNameFormat } : {}),
+      };
+    }
     tx.set(ref, doc);
   });
 }
@@ -414,14 +478,19 @@ export interface PreviewInput {
   episodeTo: number;
   finalDir: string;
   crop16x9: boolean;
+  /** Upscale preview: made by the GPU worker, with a before | after image; upscaleDir is skipped when looking for videos. */
+  upscale?: boolean;
+  upscaleDir?: string | null;
 }
 
 export function validatePreviewInput(body: Record<string, unknown>): { ok: true; value: PreviewInput } | { ok: false; error: string } {
-  const base = validateJobInput({ ...body, mode: "show", parallel: 1 });
+  const upscale = body.upscale === true;
+  const base = validateJobInput({ ...body, mode: upscale ? "upscale_show" : "show", parallel: 1 });
   if (!base.ok) return base;
   const v = base.value;
   if (v.episodeFrom === null || v.episodeTo === null) return { ok: false, error: "Enter the first and last episode number." };
-  return { ok: true, value: { showName: v.showName, sheetId: v.sheetId, folderId: v.folderId, episodeFrom: v.episodeFrom, episodeTo: v.episodeTo, finalDir: v.finalDir!, crop16x9: v.crop16x9 } };
+  return { ok: true, value: { showName: v.showName, sheetId: v.sheetId, folderId: v.folderId, episodeFrom: v.episodeFrom, episodeTo: v.episodeTo, finalDir: v.finalDir!, crop16x9: v.crop16x9,
+    ...(upscale ? { upscale: true, upscaleDir: v.upscaleDir } : {}) } };
 }
 
 export async function createPreview(db: Firestore, workspaceId: string, uid: string, input: PreviewInput): Promise<SubtitlePreview> {
@@ -458,8 +527,8 @@ export async function previewConfig(db: Firestore, previewId: string) {
   if (!snap.exists) return null;
   const { input, status } = snap.data() as { input: PreviewInput; status: string };
   if (status !== "running") return null;
-  return { status: "running", mode: "show", showName: input.showName, sheetId: input.sheetId, folderId: input.folderId, episodeFrom: input.episodeFrom, episodeTo: input.episodeTo,
-    episodes: null, finalDir: input.finalDir, crop16x9: input.crop16x9 };
+  return { status: "running", mode: input.upscale ? "upscale_show" : "show", showName: input.showName, sheetId: input.sheetId, folderId: input.folderId, episodeFrom: input.episodeFrom,
+    episodeTo: input.episodeTo, episodes: null, finalDir: input.finalDir, crop16x9: input.crop16x9, upscale: input.upscale === true, upscaleDir: input.upscaleDir ?? null };
 }
 
 const JPEG_B64 = /^\/9j\/[A-Za-z0-9+/]+=*$/;   // base64 of a JPEG starts with FF D8 FF
@@ -476,8 +545,9 @@ export async function finishPreview(db: Firestore, previewId: string, result: Re
     return { ok: true as const };
   }
   const raw = (result.images ?? {}) as Record<string, unknown>;
-  const images: Partial<Record<SubtitleStyle, string>> = {};
-  for (const st of STYLES) {
+  const images: Partial<Record<SubtitleStyle | "upscale", string>> = {};
+  const isUp = (snap.data() as { input?: PreviewInput }).input?.upscale === true;
+  for (const st of isUp ? [...STYLES, "upscale" as const] : STYLES) {
     const b = raw[st];
     if (typeof b !== "string" || b.length > MAX_IMAGE_B64 || !JPEG_B64.test(b)) return { ok: false as const, status: 400, error: `Invalid ${st} image.` };
     images[st] = `data:image/jpeg;base64,${b}`;
@@ -487,4 +557,14 @@ export async function finishPreview(db: Firestore, previewId: string, result: Re
     episode: intIn(result.episode, 1, 99999),
   });
   return { ok: true as const };
+}
+
+/* ───────────────────────── proof sheets ───────────────────────── */
+
+/** The proof sheet of one episode of a job (a JPEG data URL), or null. The caller has already checked the person may see the job. */
+export async function getProof(db: Firestore, jobId: string, episodeId: string): Promise<string | null> {
+  if (!JOB_ID_RE.test(jobId) || !EPISODE_ID_RE.test(episodeId)) return null;
+  const snap = await proofsCol(db).doc(proofDocId(jobId, episodeId)).get();
+  const d = snap.exists ? (snap.data() as { jobId?: string; image?: string }) : null;
+  return d && d.jobId === jobId && typeof d.image === "string" ? d.image : null;
 }

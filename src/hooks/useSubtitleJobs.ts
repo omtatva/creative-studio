@@ -11,6 +11,7 @@ export function useSubtitleJobs() {
   const [jobs, setJobs] = useState<SubtitleJob[] | null>(null);
   const [shows, setShows] = useState<SubtitleShow[]>([]);
   const [workerConfigured, setWorkerConfigured] = useState(true);
+  const [upscaleConfigured, setUpscaleConfigured] = useState(true);
   const [openJobId, setOpenJobId] = useState<string | null>(null);
   const [episodes, setEpisodes] = useState<SubtitleEpisode[] | null>(null);
   const [isCreating, setIsCreating] = useState(false);
@@ -22,6 +23,7 @@ export function useSubtitleJobs() {
       setJobs(r.jobs);
       setShows(r.shows ?? []);
       setWorkerConfigured(r.workerConfigured);
+      setUpscaleConfigured(r.upscaleConfigured === true);
       if (openJobId) setEpisodes((await getSubtitleJob(openJobId)).episodes);
     } catch {
       // a failed refresh keeps what is on screen; the next one tries again
@@ -62,5 +64,5 @@ export function useSubtitleJobs() {
     await refresh();
   };
 
-  return { workspaceId, jobs, shows, workerConfigured, openJobId, episodes, isCreating, create, toggle, cancel };
+  return { workspaceId, jobs, shows, workerConfigured, upscaleConfigured, openJobId, episodes, isCreating, create, toggle, cancel };
 }
