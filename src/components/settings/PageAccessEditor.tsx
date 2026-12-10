@@ -8,7 +8,7 @@ import { SidebarItemConfig } from "@/types/settings.types";
 const DEFAULT_LABELS: Record<string, string> = {
   dashboard: "Dashboard", projects: "Projects", tasks: "My Tasks", board: "Board", files: "Files",
   reviews: "Reviews", downloads: "Downloads", team: "Team", calendar: "Calendar", activity: "Activity",
-  notifications: "Notifications", aiStudio: "AI Studio", settings: "Settings",
+  notifications: "Notifications", aiStudio: "AI Studio", subtitles: "Subtitles", settings: "Settings",
 };
 
 interface PageAccessEditorProps {

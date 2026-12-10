@@ -77,7 +77,7 @@ export const DEFAULT_REVIEW_DEFAULT_SETTINGS: ReviewDefaultSettings = {
 export const DEFAULT_SIDEBAR_CONFIG: SidebarConfigSettings = {
   items: [
     "dashboard", "projects", "tasks", "board", "files", "reviews", "downloads",
-    "team", "calendar", "activity", "notifications", "aiStudio", "settings",
+    "team", "calendar", "activity", "notifications", "aiStudio", "subtitles", "settings",
   ].map((key, order) => ({ key, label: null, isHidden: false, isDisabled: false, order })),
   widgets: [
     "welcomeBanner", "analyticsCards", "recentProjects", "pendingReviews", "myTasks", "quickActions", "storageUsage",

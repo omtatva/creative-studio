@@ -17,6 +17,15 @@ import { useToast } from "@/hooks/useToast";
 import { updateRole } from "@/services/roleService";
 import { DEFAULT_SIDEBAR_CONFIG, DEFAULT_FIELD_SECURITY_SETTINGS } from "@/lib/constants/settingsDefaults";
 import { SidebarConfigSettings, FieldSecuritySettings } from "@/types/settings.types";
+
+/** A workspace saved before a page existed (e.g. Subtitles) has no entry for it: add the missing ones, where the sidebar already shows them. */
+function withAllPages(config: SidebarConfigSettings): SidebarConfigSettings {
+  const have = new Set(config.items.map((i) => i.key));
+  const missing = DEFAULT_SIDEBAR_CONFIG.items
+    .filter((d) => !have.has(d.key))
+    .map((d) => ({ ...d, order: d.key === "subtitles" ? 11.5 : 999 })); // the same place Sidebar.tsx puts it
+  return missing.length ? { ...config, items: [...config.items, ...missing] } : config;
+}
 import { TaskActor } from "@/types/task.types";
 
 const WIDGET_LABELS: Record<string, string> = {
@@ -68,7 +77,7 @@ function AccessControlPageContent() {
 
   useEffect(() => {
     if (settings) {
-      setSidebarDraft(settings.sidebarConfig ?? DEFAULT_SIDEBAR_CONFIG);
+      setSidebarDraft(withAllPages(settings.sidebarConfig ?? DEFAULT_SIDEBAR_CONFIG));
       setFieldDraft(settings.fieldSecurity ?? DEFAULT_FIELD_SECURITY_SETTINGS);
     }
   }, [settings]);

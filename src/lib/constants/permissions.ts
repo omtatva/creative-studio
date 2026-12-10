@@ -18,6 +18,7 @@ export const PERMISSION_MODULES = [
   "Team",
   "Notifications",
   "AI Studio",
+  "Subtitles",
   "Settings",
 ] as const;
 
