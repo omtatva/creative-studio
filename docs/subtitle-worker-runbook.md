@@ -1,6 +1,6 @@
 # Subtitle worker: production runbook
 
-STATUS: written, nothing below has been run. The code is `workers/subtitle-worker/` (Python) and `src/lib/server/subtitleJobs*.ts` + `/api/subtitles/*` +
+STATUS (2026-12-10): steps 1-4 done with the owner's approval. Drive + Sheets APIs on (Cloud Build was already on); service account feedo-subtitle-worker created with NO project roles and only Token Creator on itself; image built with Cloud Build: asia-south1-docker.pkg.dev/creative-studio-176c0/feedo/subtitle-worker@sha256:3a788f77619c5fa5b4f4a48a40977eec053110988e1bce47f4582a5501ecf9f1 (tag v1, build 4m29s). The build needed three temporary grants to the Compute default SA (objectViewer on the cloudbuild bucket, artifactregistry.writer on repo feedo, logging.logWriter) - all removed afterwards and verified. Job feedo-subtitle-worker created in asia-south1 pinned to that digest (4 CPU, 8Gi, task timeout 21600 s, max retries 0, parallelism 20, 3 env vars, job IAM policy empty, no executions). A first create attempt ran against another project (decoded-reducer-498215-u2) because the Cloud Shell project was not set; it was refused (actAs) and nothing was created there. Steps 5-7 not run. The code is `workers/subtitle-worker/` (Python) and `src/lib/server/subtitleJobs*.ts` + `/api/subtitles/*` +
 `/api/internal/subtitle-jobs/*` (Feedo). Every step that changes production needs its own explicit approval; the exact permission is shown in the step.
 
 ## What runs where
