@@ -48,24 +48,42 @@ def script_id(link: object) -> str | None:
     return m.group(1) if m else None
 
 
+_EPISODE_KEYS = ("episodeno", "episodenumber", "episode", "epno", "epnumber", "ep", "chapter", "chapterno")
+
+
+def _find(keys: dict[str, int], exact: tuple[str, ...], contains: str | None = None) -> int | None:
+    for k in exact:
+        if k in keys:
+            return keys[k]
+    if contains:
+        for k, j in keys.items():
+            if contains in k:
+                return j
+    return None
+
+
 def parse_tracker(rows: list[list[object]], show_name: str) -> list[TrackerRow] | None:
-    """Rows of one tab -> this show's episodes. Returns None when the tab is not a tracker (no 'Show Name' and 'Episode No.' header in its first rows)."""
+    """Rows of one tab -> this show's episodes, or None when the tab has no episode + script columns in its first rows.
+
+    Only two columns are needed: the episode ("Episode", "Episode No.", "EP", "Chapter"...) and the script link (any heading containing "script").
+    A "Show Name" column, when there is one, keeps only this show's rows; an "Episode Duration" column, when there is one, enables the length check."""
     header_at, cols = None, {}
     for i, row in enumerate(rows[:12]):
-        keys = {_key(str(c)): j for j, c in enumerate(row)}
-        if "showname" in keys and any(k in keys for k in ("episodeno", "episode")):
+        keys = {_key(str(c)): j for j, c in enumerate(row) if _key(str(c))}
+        if _find(keys, _EPISODE_KEYS) is not None and _find(keys, ("scriptlink", "script"), "script") is not None:
             header_at, cols = i, keys
             break
     if header_at is None:
         return None
-    c_show, c_ep = cols["showname"], cols.get("episodeno", cols.get("episode"))
-    c_script = cols.get("scriptlink", cols.get("script"))
-    c_dur = cols.get("episodeduration", cols.get("duration"))
+    c_ep = _find(cols, _EPISODE_KEYS)
+    c_script = _find(cols, ("scriptlink", "script"), "script")
+    c_show = _find(cols, ("showname", "show"))
+    c_dur = _find(cols, ("episodeduration", "duration", "length", "runtime"))
     want = show_key(show_name)
     out: dict[int, TrackerRow] = {}
     for row in rows[header_at + 1:]:
         cell = lambda j: row[j] if j is not None and j < len(row) else None
-        if show_key(str(cell(c_show) or "")) != want:
+        if c_show is not None and show_key(str(cell(c_show) or "")) != want:
             continue
         m = re.search(r"\d+", str(cell(c_ep) or ""))
         if not m:

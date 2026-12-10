@@ -62,7 +62,7 @@ export function NewJobForm({ onCreate, isCreating, workerConfigured }: { onCreat
             </div>
           </div>
           <div>
-            <label className={label}>Tracker sheet link</label>
+            <label className={label}>Script sheet link <span className="font-normal">(Show Name, Episode, Script Link)</span></label>
             <Input value={sheetUrl} onChange={(e) => setSheetUrl(e.target.value)} placeholder="https://docs.google.com/spreadsheets/d/…" required />
           </div>
           <div>

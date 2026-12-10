@@ -182,6 +182,19 @@ class Sheet(unittest.TestCase):
         self.assertIsNone(sheet.parse_tracker([["a", "b"], ["1", "2"]], "x"))
         self.assertEqual(len(sheet.parse_tracker(SHEET_ROWS, "Another Show")), 1)  # a bracketed part of the name is ignored
 
+    def test_a_plain_script_sheet_without_show_or_duration_columns(self):
+        rows = [["Episode", "Script Link"], ["EP 210", "https://docs.google.com/document/d/DOC210aaaaaaaaaaaaaaa/edit"], ["211", "https://drive.google.com/file/d/DOC211aaaaaaaaaaaaaaa/view"], ["", "x"], ["notes", ""]]
+        out = sheet.parse_tracker(rows, "anything")
+        self.assertEqual([(r.episode, r.script_file_id, r.seconds) for r in out], [(210, "DOC210aaaaaaaaaaaaaaa", None), (211, "DOC211aaaaaaaaaaaaaaa", None)])
+
+    def test_other_heading_spellings(self):
+        for ep_head, script_head in (("EP", "Script"), ("Episode Number", "Script URL"), ("Ep No.", "SCRIPT LINK"), ("Chapter", "Script doc")):
+            out = sheet.parse_tracker([["x"], [ep_head, "Status", script_head], ["7", "done", "https://docs.google.com/document/d/DOC7aaaaaaaaaaaaaaaa/edit"]], "s")
+            self.assertEqual([(r.episode, r.script_file_id) for r in out], [(7, "DOC7aaaaaaaaaaaaaaaa")], (ep_head, script_head))
+
+    def test_a_tab_without_a_script_column_is_not_used(self):
+        self.assertIsNone(sheet.parse_tracker([["Episode", "Status"], ["1", "done"]], "s"))
+
     def test_durations(self):
         self.assertEqual([sheet.parse_duration(x) for x in ("8:48", "00:08:48", "528", 528, "", None, "abc")], [528.0, 528.0, 528.0, 528.0, None, None, None])
 
