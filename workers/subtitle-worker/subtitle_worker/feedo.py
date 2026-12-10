@@ -70,5 +70,16 @@ class FeedoClient:
     def complete(self, job_id: str, episode_id: str, claim_id: str, result: dict) -> dict:
         return self._post("complete", {"jobId": job_id, "episodeId": episode_id, "claimId": claim_id, "result": result})
 
-    def fail(self, job_id: str, episode_id: str, claim_id: str, reason: str) -> dict:
-        return self._post("fail", {"jobId": job_id, "episodeId": episode_id, "claimId": claim_id, "reason": reason[:300]})
+    def fail(self, job_id: str, episode_id: str, claim_id: str, reason: str, permanent: bool = False) -> dict:
+        """permanent: trying again cannot help (no access to the file or folder), so the episode fails at once."""
+        return self._post("fail", {"jobId": job_id, "episodeId": episode_id, "claimId": claim_id, "reason": reason[:300], "permanent": permanent})
+
+    def job_error(self, job_id: str, message: str) -> dict:
+        """The job could not start (the sheet or folder could not be read): shown on the job in Feedo."""
+        return self._post("job-error", {"jobId": job_id, "message": message[:400]})
+
+    def preview_config(self, preview_id: str) -> dict:
+        return self._post("preview-config", {"previewId": preview_id})
+
+    def preview_done(self, preview_id: str, result: dict) -> dict:
+        return self._post("preview-done", {"previewId": preview_id, "result": result})

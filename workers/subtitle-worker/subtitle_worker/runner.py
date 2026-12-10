@@ -35,7 +35,23 @@ def in_scope(cfg: dict, n: int) -> bool:
 
 
 def episode_name(pattern: str, n: int) -> str:
-    return pattern.replace("{ep:02d}", f"{n:02d}").replace("{ep}", str(n))
+    return ep.episode_name(pattern, n)
+
+
+def show_settings(cfg: dict, name_pattern: str, final_dir_name: str) -> tuple[str, str]:
+    """The show's own file naming and finals folder when the job carries them, else the worker defaults."""
+    fmt = cfg.get("nameFormat") or name_pattern
+    if not ep.valid_name_format(fmt):
+        raise ValueError(f"The file name format {fmt!r} is not usable (it needs exactly one {{ep}} or {{ep:02d}}).")
+    return fmt, (cfg.get("finalDir") or final_dir_name).strip().strip("/")
+
+
+PERMANENT = (400, 401, 403, 404)
+
+
+def is_permanent(e: BaseException) -> bool:
+    """Trying again cannot help: Google refused access to the file or folder, or it is gone."""
+    return getattr(e, "status", None) in PERMANENT
 
 
 def build_index(store: Store, cfg: dict, final_dir_name: str = ep.DEFAULT_FINAL_DIR) -> Index:
@@ -46,7 +62,7 @@ def build_index(store: Store, cfg: dict, final_dir_name: str = ep.DEFAULT_FINAL_
         if rows is not None:
             break
     if rows is None:
-        raise RuntimeError("The sheet has no tab with 'Show Name' and 'Episode No.' columns.")
+        raise RuntimeError("The sheet has no tab with an episode column and a script link column in its first rows.")
     idx.rows = {r.episode: r for r in rows if in_scope(cfg, r.episode)}
     fd = ep.find_final_dir(store, idx.root_id, final_dir_name)
     idx.final_dir_id = fd.id if fd else None
@@ -110,14 +126,23 @@ def process_episode(store: Store, cfg: dict, idx: Index, claim: dict, name_patte
         src = os.path.join(work, "source" + (os.path.splitext(video.name)[1] or ".mp4"))
         store.download(video.id, src)
         script = None
-        if mode in ("srt", "burn"):
+        if mode != "resize":
             if not row.script_file_id:
                 return {"status": "flagged", "reasons": ["No script link in the sheet for this episode."], "outputs": [], "seconds": row.seconds}
             script = os.path.join(work, "script.txt")
             with open(script, "w", encoding="utf-8") as f:
                 f.write(store.export_text(row.script_file_id))
         out_dir = os.path.join(work, "out")
-        res = pipeline.run(src, script, mode, out_dir, name, style=cfg.get("style", "yellow"), expect_seconds=row.seconds, threads=threads, also_srt=bool(cfg.get("alsoSrt")))
+        def neighbours() -> dict[int, str]:
+            out = {}
+            for m in (n - 1, n + 1, n - 2, n + 2):
+                r = idx.rows.get(m)
+                if r is not None and r.script_file_id:
+                    out[m] = store.export_text(r.script_file_id)
+            return out
+
+        res = pipeline.run(src, script, mode, out_dir, name, style=cfg.get("style") or "yellow", expect_seconds=row.seconds, threads=threads,
+                           also_srt=bool(cfg.get("alsoSrt")), kbps=int(cfg.get("kbps") or 1800), crop16x9=bool(cfg.get("crop16x9")), alt_scripts=neighbours)
         report = {"status": res["status"], "reasons": res.get("reasons", []), "matchPct": (res.get("script") or {}).get("match_pct"), "seconds": res["source"]["seconds"], "timings": res.get("timings"), "outputs": []}
         if res["status"] != "ok":
             report["outputs"] = [{"kind": "draft_srt", "name": os.path.basename(p), "driveFileId": None, "bytes": os.path.getsize(p)} for p in res["files"] if p.endswith(".draft.srt")]
@@ -157,16 +182,71 @@ def work_loop(store: Store, feedo, job_id: str, cfg: dict, idx: Index, worker_id
             feedo.complete(job_id, claim["episodeId"], claim["claimId"], result)
         except Exception as e:  # noqa: BLE001 - whatever went wrong is reported, then the next episode is taken
             traceback.print_exc()
-            feedo.fail(job_id, claim["episodeId"], claim["claimId"], f"{type(e).__name__}: {e}")
+            feedo.fail(job_id, claim["episodeId"], claim["claimId"], explain(e), permanent=is_permanent(e))
         done += 1
     return done
+
+
+SA_HINT = "feedo-subtitle-worker@creative-studio-176c0.iam.gserviceaccount.com"
+
+
+def explain(e: BaseException) -> str:
+    """A reason a person can act on."""
+    msg = f"{type(e).__name__}: {e}"
+    status = getattr(e, "status", None)
+    if status in (403, 404) and "spreadsheets" in str(e):
+        return f"The sheet cannot be opened by the worker: share it (Viewer) with {SA_HINT}. ({msg[:160]})"
+    if status in (403, 404) and "storage quota" in str(e).lower():
+        return f"Drive refused the upload: the show folder must be in a Shared drive where {SA_HINT} is a Content manager. ({msg[:120]})"
+    if status in (403, 404):
+        return f"The worker has no access to a file or folder: share the show folder (Content manager in a Shared drive) with {SA_HINT}. ({msg[:160]})"
+    return msg
 
 
 def run_task(store: Store, feedo, job_id: str, task_index: int, worker_id: str, name_pattern: str = ep.DEFAULT_NAME, final_dir_name: str = ep.DEFAULT_FINAL_DIR, **kw) -> int:
     cfg = feedo.config(job_id)
     if cfg.get("status") == "cancelled":
         return 0
-    idx = build_index(store, cfg, final_dir_name)
+    try:
+        name_pattern, final_dir_name = show_settings(cfg, name_pattern, final_dir_name)
+        idx = build_index(store, cfg, final_dir_name)
+    except Exception as e:  # noqa: BLE001 - the job could not start: say why on the job, then stop this task
+        if task_index == 0:
+            try:
+                feedo.job_error(job_id, explain(e))
+            except Exception:  # noqa: BLE001
+                traceback.print_exc()
+        raise
     if task_index == 0:
         register_all(feedo, job_id, cfg, idx, name_pattern)
     return work_loop(store, feedo, job_id, cfg, idx, worker_id, name_pattern, final_dir_name, **kw)
+
+
+def run_preview(store: Store, feedo, preview_id: str, pipeline=default_pipeline) -> dict:
+    """Style preview: one frame of the first episode in range that has a video, with each look on it. Sent back to Feedo as small JPEGs;
+    nothing is written to Drive."""
+    import base64
+    cfg = feedo.preview_config(preview_id)
+    try:
+        _, final_dir_name = show_settings({**cfg, "nameFormat": cfg.get("nameFormat") or ep.DEFAULT_NAME}, ep.DEFAULT_NAME, ep.DEFAULT_FINAL_DIR)
+        idx = build_index(store, cfg, final_dir_name)
+        pick = next(((n, v) for n in sorted(idx.rows) for v in [ep.pick_video(idx.videos, n)] if v is not None), None)
+        if pick is None:
+            raise RuntimeError("No episode in the range has a video in the folder yet.")
+        n, video = pick
+        row = idx.rows[n]
+        with tempfile.TemporaryDirectory(prefix="subw-pv-") as work:
+            src = os.path.join(work, "source" + (os.path.splitext(video.name)[1] or ".mp4"))
+            store.download(video.id, src)
+            script = store.export_text(row.script_file_id) if row.script_file_id else None
+            pv = pipeline.preview(src, os.path.join(work, "pv"), script, crop16x9=bool(cfg.get("crop16x9")))
+            images = {}
+            for st, path in pv["files"].items():
+                with open(path, "rb") as f:
+                    images[st] = base64.b64encode(f.read()).decode("ascii")
+        result = {"ok": True, "episode": n, "videoName": video.name, "line": pv["line"], "seconds": pv["seconds"], "source": pv["source"], "images": images}
+    except Exception as e:  # noqa: BLE001
+        traceback.print_exc()
+        result = {"ok": False, "error": explain(e)}
+    feedo.preview_done(preview_id, result)
+    return result

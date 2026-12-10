@@ -1,5 +1,8 @@
+import { createHash } from "node:crypto";
 import type { Firestore } from "firebase-admin/firestore";
-import type { SubtitleCounts, SubtitleEpisode, SubtitleEpisodeStatus, SubtitleJob, SubtitleMode, SubtitleOutput, SubtitleStyle } from "../../types/subtitle.types";
+import type {
+  SubtitleCounts, SubtitleEpisode, SubtitleEpisodeStatus, SubtitleJob, SubtitleMode, SubtitleOutput, SubtitlePreview, SubtitleShow, SubtitleShowSettings, SubtitleStyle,
+} from "../../types/subtitle.types";
 
 /**
  * Subtitle jobs: one job = a show (Drive folder + tracker sheet) and a range of episodes; one episode document per episode, handed to workers one at a time.
@@ -21,12 +24,15 @@ export const MAX_EPISODES = 500;
 export const MAX_PARALLEL = 20;
 export const LEASE_MS = 15 * 60 * 1000;
 export const MAX_ATTEMPTS = 3;
-const MODES: SubtitleMode[] = ["srt", "resize", "burn"];
+export const PREVIEW_ID_RE = /^[A-Za-z0-9]{16,40}$/;
+const MODES: SubtitleMode[] = ["show", "resize", "burn", "srt"];
 const STYLES: SubtitleStyle[] = ["yellow", "solid", "house"];
 
 export const jobsCol = (db: Firestore) => db.collection("subtitle_jobs");
 export const episodesCol = (db: Firestore, jobId: string) => jobsCol(db).doc(jobId).collection("episodes");
 export const episodeDocId = (episode: number) => `ep_${episode}`;
+export const showsCol = (db: Firestore) => db.collection("subtitle_shows");
+export const previewsCol = (db: Firestore) => db.collection("subtitle_previews");
 
 const nowIso = () => new Date().toISOString();
 const emptyCounts = (): SubtitleCounts => ({ total: 0, waiting: 0, no_video: 0, running: 0, ok: 0, flagged: 0, failed: 0, cancelled: 0 });
@@ -63,6 +69,26 @@ export interface JobInput {
   parallel: number;
   alsoSrt: boolean;
   redo: boolean;
+  finalDir: string | null;
+  nameFormat: string | null;
+  kbps: number | null;
+  crop16x9: boolean;
+}
+
+/** Same rule as the worker: exactly one {ep} or {ep:0Nd}, nothing else to fill in, no folders. */
+export const NAME_FORMAT_RE = /^[^{}/\\]*\{ep(?::0[1-4]d)?\}[^{}/\\]*$/;
+
+/** The show's finals folder, file naming, bitrate and 16:9 crop, checked. */
+export function validateShowSettings(body: Record<string, unknown>): { ok: true; value: SubtitleShowSettings } | { ok: false; error: string } {
+  const finalDir = typeof body.finalDir === "string" ? body.finalDir.trim().replace(/\s+/g, " ").replace(/\s*\/\s*/g, "/").replace(/^\/+|\/+$/g, "") : "";
+  const parts = finalDir.split("/");
+  if (!finalDir || finalDir.length > 120 || parts.length > 3 || parts.some((p) => !p || p === "." || p === ".." || /[\u0000-\u001f\u007f\\]/.test(p)))
+    return { ok: false, error: "Enter the finals folder name (for example: Final with SRT)." };
+  const nameFormat = typeof body.nameFormat === "string" ? body.nameFormat.trim() : "";
+  if (!NAME_FORMAT_RE.test(nameFormat) || nameFormat.length > 60) return { ok: false, error: "The file name needs exactly one {ep} (or {ep:02d}), for example: EP {ep}." };
+  const kbps = body.kbps === undefined || body.kbps === null || body.kbps === "" ? 1800 : intIn(typeof body.kbps === "string" ? Number(body.kbps) : body.kbps, 500, 20000);
+  if (kbps === null) return { ok: false, error: "The video bitrate must be between 500 and 20000 kbps." };
+  return { ok: true, value: { finalDir, nameFormat, kbps, crop16x9: body.crop16x9 === true } };
 }
 
 const intIn = (v: unknown, lo: number, hi: number): number | null => (typeof v === "number" && Number.isInteger(v) && v >= lo && v <= hi ? v : null);
@@ -76,6 +102,12 @@ export function validateJobInput(body: Record<string, unknown>): { ok: true; val
   if (!folderId) return { ok: false, error: "That doesn't look like a Google Drive folder link." };
   if (!MODES.includes(body.mode as SubtitleMode)) return { ok: false, error: "Choose what to make: SRT, resize, or resize with subtitles." };
   const mode = body.mode as SubtitleMode;
+  let show: SubtitleShowSettings | null = null;
+  if (mode === "show") {
+    const v = validateShowSettings(body);
+    if (!v.ok) return v;
+    show = v.value;
+  }
   const style = (STYLES.includes(body.style as SubtitleStyle) ? body.style : "yellow") as SubtitleStyle;
 
   let episodeFrom: number | null = null, episodeTo: number | null = null, episodes: number[] | null = null;
@@ -92,7 +124,13 @@ export function validateJobInput(body: Record<string, unknown>): { ok: true; val
   }
   const parallel = body.parallel === undefined ? 10 : intIn(body.parallel, 1, MAX_PARALLEL);
   if (parallel === null) return { ok: false, error: `Run between 1 and ${MAX_PARALLEL} episodes at a time.` };
-  return { ok: true, value: { showName, sheetId, folderId, mode, style, episodeFrom, episodeTo, episodes, parallel, alsoSrt: body.alsoSrt === true, redo: body.redo === true } };
+  return {
+    ok: true,
+    value: {
+      showName, sheetId, folderId, mode, style, episodeFrom, episodeTo, episodes, parallel, alsoSrt: body.alsoSrt === true, redo: body.redo === true,
+      finalDir: show?.finalDir ?? null, nameFormat: show?.nameFormat ?? null, kbps: show?.kbps ?? null, crop16x9: show?.crop16x9 ?? false,
+    },
+  };
 }
 
 /** Is this episode number inside the job's range / list? (The worker registers only what the job asked for, and the server re-checks.) */
@@ -289,10 +327,11 @@ export async function completeEpisode(db: Firestore, jobId: string, episodeId: s
 }
 
 /** The worker could not finish (a crash it caught, a download error). Retry up to MAX_ATTEMPTS, then mark it failed with the reason. */
-export async function failEpisode(db: Firestore, jobId: string, episodeId: string, claimId: string, reason: unknown) {
+/** permanent: the worker knows a retry cannot help (Google refused access), so the episode fails at once instead of being tried 3 times. */
+export async function failEpisode(db: Firestore, jobId: string, episodeId: string, claimId: string, reason: unknown, permanent = false) {
   const h = await holdOf(db, jobId, episodeId, claimId);
   if ("error" in h) return { ok: false as const, ...h };
-  const giveUp = h.ep.attempts >= MAX_ATTEMPTS;
+  const giveUp = permanent || h.ep.attempts >= MAX_ATTEMPTS;
   await h.ref.update({
     status: giveUp ? "failed" : "waiting", reasons: [cleanText(reason, 300) || "The worker stopped before finishing."],
     claimId: null, leaseUntil: null, updatedAt: nowIso(),
@@ -323,5 +362,129 @@ export async function workerConfig(db: Firestore, jobId: string) {
   return {
     status: job.status, showName: job.showName, sheetId: job.sheetId, folderId: job.folderId, mode: job.mode, style: job.style,
     episodeFrom: job.episodeFrom, episodeTo: job.episodeTo, episodes: job.episodes, alsoSrt: job.alsoSrt, redo: job.redo, parallel: job.parallel,
+    finalDir: job.finalDir ?? null, nameFormat: job.nameFormat ?? null, kbps: job.kbps ?? null, crop16x9: job.crop16x9 === true,
   };
+}
+
+/** The job could not start (the worker could not read the sheet or folder): stop it and show why. Only a queued job is touched. */
+export async function jobError(db: Firestore, jobId: string, message: unknown) {
+  const ref = jobsCol(db).doc(jobId);
+  return db.runTransaction(async (tx) => {
+    const snap = await tx.get(ref);
+    if (!snap.exists) return { ok: false as const, status: 404, error: "Unknown job." };
+    const job = snap.data() as SubtitleJob;
+    if (job.status !== "queued") return { ok: true as const, changed: false };
+    tx.update(ref, { status: "failed", message: cleanText(message, 400) || "The worker couldn't start this job.", updatedAt: nowIso() });
+    return { ok: true as const, changed: true };
+  });
+}
+
+/* ───────────────────────── shows ───────────────────────── */
+
+/** "How to Build a  Husband " and "how to build a husband" are the same show. */
+export const showKey = (name: string) => name.trim().replace(/\s+/g, " ").toLowerCase();
+export const showDocId = (workspaceId: string, name: string) => createHash("sha256").update(`${workspaceId}\n${showKey(name)}`).digest("hex").slice(0, 32);
+
+export async function listShows(db: Firestore, workspaceId: string): Promise<SubtitleShow[]> {
+  const snap = await showsCol(db).where("workspaceId", "==", workspaceId).get();
+  return snap.docs.map((d) => d.data() as SubtitleShow).sort((a, b) => a.name.localeCompare(b.name));
+}
+
+/** Saves the show's settings after a run; the look only when the person asked to make it the show's default. */
+export async function saveShow(db: Firestore, workspaceId: string, input: JobInput, saveStyle: boolean): Promise<void> {
+  if (input.mode !== "show" || !input.finalDir || !input.nameFormat) return;
+  const ref = showsCol(db).doc(showDocId(workspaceId, input.showName));
+  await db.runTransaction(async (tx) => {
+    const prev = (await tx.get(ref)).data() as SubtitleShow | undefined;
+    const doc: SubtitleShow = {
+      id: ref.id, workspaceId, name: input.showName, finalDir: input.finalDir!, nameFormat: input.nameFormat!, kbps: input.kbps ?? 1800, crop16x9: input.crop16x9,
+      style: saveStyle ? input.style : prev?.style ?? null, sheetId: input.sheetId, folderId: input.folderId, updatedAt: nowIso(),
+    };
+    tx.set(ref, doc);
+  });
+}
+
+/* ───────────────────────── style previews ───────────────────────── */
+
+export interface PreviewInput {
+  showName: string;
+  sheetId: string;
+  folderId: string;
+  episodeFrom: number;
+  episodeTo: number;
+  finalDir: string;
+  crop16x9: boolean;
+}
+
+export function validatePreviewInput(body: Record<string, unknown>): { ok: true; value: PreviewInput } | { ok: false; error: string } {
+  const base = validateJobInput({ ...body, mode: "show", parallel: 1 });
+  if (!base.ok) return base;
+  const v = base.value;
+  if (v.episodeFrom === null || v.episodeTo === null) return { ok: false, error: "Enter the first and last episode number." };
+  return { ok: true, value: { showName: v.showName, sheetId: v.sheetId, folderId: v.folderId, episodeFrom: v.episodeFrom, episodeTo: v.episodeTo, finalDir: v.finalDir!, crop16x9: v.crop16x9 } };
+}
+
+export async function createPreview(db: Firestore, workspaceId: string, uid: string, input: PreviewInput): Promise<SubtitlePreview> {
+  const ref = previewsCol(db).doc();
+  const doc: SubtitlePreview & { input: PreviewInput; createdBy: string } = {
+    id: ref.id, workspaceId, showName: input.showName, status: "running", createdAt: nowIso(), episode: null, videoName: null, line: null, images: null, error: null,
+    input, createdBy: uid,
+  };
+  await ref.set(doc);
+  return publicPreview(doc);
+}
+
+const publicPreview = (d: SubtitlePreview): SubtitlePreview => ({
+  id: d.id, workspaceId: d.workspaceId, showName: d.showName, status: d.status, createdAt: d.createdAt, episode: d.episode ?? null, videoName: d.videoName ?? null,
+  line: d.line ?? null, images: d.images ?? null, error: d.error ?? null,
+});
+
+/** A preview the worker never answered (it crashed or never started) is reported as failed after 10 minutes. */
+export async function getPreview(db: Firestore, previewId: string, now = Date.now()): Promise<SubtitlePreview | null> {
+  const snap = await previewsCol(db).doc(previewId).get();
+  if (!snap.exists) return null;
+  const d = publicPreview(snap.data() as SubtitlePreview);
+  if (d.status === "running" && now - Date.parse(d.createdAt) > 10 * 60 * 1000) return { ...d, status: "failed", error: "The preview took too long. Try again." };
+  return d;
+}
+
+export async function setPreviewError(db: Firestore, previewId: string, error: string): Promise<void> {
+  await previewsCol(db).doc(previewId).update({ status: "failed", error: cleanText(error, 400) });
+}
+
+/** What the worker needs for a preview: the show, the range, and where the finals are (so they are not taken for source videos). */
+export async function previewConfig(db: Firestore, previewId: string) {
+  const snap = await previewsCol(db).doc(previewId).get();
+  if (!snap.exists) return null;
+  const { input, status } = snap.data() as { input: PreviewInput; status: string };
+  if (status !== "running") return null;
+  return { status: "running", mode: "show", showName: input.showName, sheetId: input.sheetId, folderId: input.folderId, episodeFrom: input.episodeFrom, episodeTo: input.episodeTo,
+    episodes: null, finalDir: input.finalDir, crop16x9: input.crop16x9 };
+}
+
+const JPEG_B64 = /^\/9j\/[A-Za-z0-9+/]+=*$/;   // base64 of a JPEG starts with FF D8 FF
+const MAX_IMAGE_B64 = 250_000;
+
+/** The worker's answer: three small JPEGs (checked to be JPEG base64 and size-limited) or a reason. Stored as data URLs for the page. */
+export async function finishPreview(db: Firestore, previewId: string, result: Record<string, unknown>) {
+  const ref = previewsCol(db).doc(previewId);
+  const snap = await ref.get();
+  if (!snap.exists) return { ok: false as const, status: 404, error: "Unknown preview." };
+  if ((snap.data() as SubtitlePreview).status !== "running") return { ok: true as const };
+  if (result.ok !== true) {
+    await ref.update({ status: "failed", error: cleanText(result.error, 400) || "The preview couldn't be made." });
+    return { ok: true as const };
+  }
+  const raw = (result.images ?? {}) as Record<string, unknown>;
+  const images: Partial<Record<SubtitleStyle, string>> = {};
+  for (const st of STYLES) {
+    const b = raw[st];
+    if (typeof b !== "string" || b.length > MAX_IMAGE_B64 || !JPEG_B64.test(b)) return { ok: false as const, status: 400, error: `Invalid ${st} image.` };
+    images[st] = `data:image/jpeg;base64,${b}`;
+  }
+  await ref.update({
+    status: "ready", images, line: cleanText(result.line, 200) || null, videoName: cleanText(result.videoName, 200) || null,
+    episode: intIn(result.episode, 1, 99999),
+  });
+  return { ok: true as const };
 }

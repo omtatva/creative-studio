@@ -5,10 +5,12 @@ import { EmptyState } from "@/components/ui/EmptyState";
 import { JobCard } from "./JobCard";
 import { NewJobForm } from "./NewJobForm";
 import type { NewSubtitleJob } from "@/services/subtitleService";
-import type { SubtitleEpisode, SubtitleJob } from "@/types/subtitle.types";
+import type { SubtitleEpisode, SubtitleJob, SubtitleShow } from "@/types/subtitle.types";
 
 /** The page's content, with no data fetching of its own (the container supplies the data and the actions). */
 export function SubtitlesView(props: {
+  workspaceId: string | null;
+  shows: SubtitleShow[];
   jobs: SubtitleJob[] | null;
   workerConfigured: boolean;
   openJobId: string | null;
@@ -18,7 +20,7 @@ export function SubtitlesView(props: {
   onToggle: (jobId: string) => void;
   onCancel: (jobId: string) => void;
 }) {
-  const { jobs, workerConfigured, openJobId, episodes, isCreating, onCreate, onToggle, onCancel } = props;
+  const { workspaceId, shows, jobs, workerConfigured, openJobId, episodes, isCreating, onCreate, onToggle, onCancel } = props;
   return (
     <div className="flex flex-col gap-6">
       <div className="flex items-start gap-3">
@@ -27,10 +29,10 @@ export function SubtitlesView(props: {
         </span>
         <div>
           <h1 className="text-xl font-semibold text-foreground">Subtitles</h1>
-          <p className="mt-0.5 text-sm text-foreground-muted">Make the .srt, a 1080x1080 copy, or a 1080x1080 copy with subtitles for a range of episodes, and put the results in the show&apos;s Drive.</p>
+          <p className="mt-0.5 text-sm text-foreground-muted">Subtitle a range of episodes in the show&apos;s look, or make 1080x1080 copies, and put the finals in the show&apos;s Drive.</p>
         </div>
       </div>
-      <NewJobForm onCreate={onCreate} isCreating={isCreating} workerConfigured={workerConfigured} />
+      <NewJobForm workspaceId={workspaceId} shows={shows} onCreate={onCreate} isCreating={isCreating} workerConfigured={workerConfigured} />
       <div className="flex flex-col gap-3">
         <h2 className="text-xs font-semibold uppercase tracking-wide text-foreground-muted">Jobs</h2>
         {jobs === null ? (

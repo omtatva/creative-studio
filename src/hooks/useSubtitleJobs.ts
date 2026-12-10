@@ -3,12 +3,13 @@
 import { useCallback, useEffect, useState } from "react";
 import { useWorkspaceContext } from "@/contexts/WorkspaceContext";
 import { cancelSubtitleJob, createSubtitleJob, getSubtitleJob, listSubtitleJobs, type NewSubtitleJob } from "@/services/subtitleService";
-import type { SubtitleEpisode, SubtitleJob } from "@/types/subtitle.types";
+import type { SubtitleEpisode, SubtitleJob, SubtitleShow } from "@/types/subtitle.types";
 
 /** Jobs for the active workspace, refreshed every few seconds while any is running (and slowly otherwise), plus the open job's episodes. */
 export function useSubtitleJobs() {
   const { workspaceId } = useWorkspaceContext();
   const [jobs, setJobs] = useState<SubtitleJob[] | null>(null);
+  const [shows, setShows] = useState<SubtitleShow[]>([]);
   const [workerConfigured, setWorkerConfigured] = useState(true);
   const [openJobId, setOpenJobId] = useState<string | null>(null);
   const [episodes, setEpisodes] = useState<SubtitleEpisode[] | null>(null);
@@ -19,6 +20,7 @@ export function useSubtitleJobs() {
     try {
       const r = await listSubtitleJobs(workspaceId);
       setJobs(r.jobs);
+      setShows(r.shows ?? []);
       setWorkerConfigured(r.workerConfigured);
       if (openJobId) setEpisodes((await getSubtitleJob(openJobId)).episodes);
     } catch {
@@ -60,5 +62,5 @@ export function useSubtitleJobs() {
     await refresh();
   };
 
-  return { jobs, workerConfigured, openJobId, episodes, isCreating, create, toggle, cancel };
+  return { workspaceId, jobs, shows, workerConfigured, openJobId, episodes, isCreating, create, toggle, cancel };
 }

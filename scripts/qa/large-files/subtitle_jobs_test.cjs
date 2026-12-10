@@ -97,10 +97,57 @@ const { db, state, check, mkUser, mkWorkspace, purge } = L;
   await C.completeEpisode(db, job2.id, "ep_10", cl.claimId, { status: "ok" });
   const fin = await C.getJob(db, job2.id);
   check("job turns done when nothing is waiting or running (no_video does not hold it open)", [fin.status, fin.counts.ok, fin.counts.no_video], ["done", 1, 1]);
-  check("worker config exposes only what the worker needs", Object.keys(await C.workerConfig(db, job2.id)).sort().join(","), "alsoSrt,episodeFrom,episodeTo,episodes,folderId,mode,parallel,redo,sheetId,showName,status,style");
+  check("worker config exposes only what the worker needs", Object.keys(await C.workerConfig(db, job2.id)).sort().join(","), "alsoSrt,crop16x9,episodeFrom,episodeTo,episodes,finalDir,folderId,kbps,mode,nameFormat,parallel,redo,sheetId,showName,status,style");
+
   check("job list for a workspace is newest first and scoped to it", [(await C.listJobs(db, W)).map((j) => j.id), (await C.listJobs(db, "some-other-workspace")).length], [[job2.id, J], 0]);
+  // ---- SRT mode ("show"): show settings
+  const showIn = { ...good, mode: "show", style: "house", finalDir: " Final Video / SRT/ ", nameFormat: "Ep {ep:02d}", kbps: 6400, crop16x9: true };
+  const sv = C.validateJobInput(showIn);
+  check("SRT mode: settings tidied and kept (nested folder, padded name, bitrate, crop)", [sv.ok, sv.value?.finalDir, sv.value?.nameFormat, sv.value?.kbps, sv.value?.crop16x9], [true, "Final Video/SRT", "Ep {ep:02d}", 6400, true]);
+  const sbad = (o) => C.validateJobInput({ ...showIn, ...o }).ok;
+  check("SRT mode: bad settings refused (no {ep}, two {ep}, {ep.x}, a folder in the name, .., empty folder, 4 levels, bitrate)",
+    [sbad({ nameFormat: "EP" }), sbad({ nameFormat: "{ep}{ep}" }), sbad({ nameFormat: "{ep.__class__}" }), sbad({ nameFormat: "a/{ep}" }), sbad({ finalDir: "../x" }), sbad({ finalDir: "" }), sbad({ finalDir: "a/b/c/d" }), sbad({ kbps: 99 })], Array(8).fill(false));
+  check("other modes carry no show settings", [v.value.finalDir, v.value.nameFormat, v.value.kbps, v.value.crop16x9], [null, null, null, false]);
+  await C.saveShow(db, W, sv.value, false);
+  let shows = await C.listShows(db, W);
+  check("show saved after a run, look NOT saved unless asked", [shows.length, shows[0]?.finalDir, shows[0]?.nameFormat, shows[0]?.kbps, shows[0]?.style, shows[0]?.folderId === FOLDER], [1, "Final Video/SRT", "Ep {ep:02d}", 6400, null, true]);
+  await C.saveShow(db, W, { ...sv.value, showName: "HEIR IN  hiding" }, true);
+  shows = await C.listShows(db, W);
+  check("same show (any case / spacing) is updated, not duplicated; look saved when asked", [shows.length, shows[0].style], [1, "house"]);
+  check("shows are per workspace", (await C.listShows(db, "some-other-workspace")).length, 0);
+  const job3 = await C.createJob(db, W, actor, sv.value);
+  check("job config carries the show settings to the worker", (({ mode, finalDir, nameFormat, kbps, crop16x9 }) => [mode, finalDir, nameFormat, kbps, crop16x9])(await C.workerConfig(db, job3.id)), ["show", "Final Video/SRT", "Ep {ep:02d}", 6400, true]);
+
+  // ---- a job that cannot start, and a refusal that cannot be retried
+  const je = await C.jobError(db, job3.id, "The sheet cannot be opened by the worker:\n share it");
+  const j3 = await C.getJob(db, job3.id);
+  check("job-error: a queued job is stopped with the reason shown (cleaned)", [je.changed, j3.status, j3.message], [true, "failed", "The sheet cannot be opened by the worker: share it"]);
+  check("job-error does not touch a job that is already running or done", (await C.jobError(db, job2.id, "late")).changed, false);
+  const job4 = await C.createJob(db, W, actor, v.value);
+  await C.registerEpisodes(db, job4.id, [{ episode: 1, name: "EP 1", status: "waiting" }]);
+  const c41 = (await C.claimEpisode(db, job4.id, "w")).claim;
+  const pf = await C.failEpisode(db, job4.id, c41.episodeId, c41.claimId, "no access", true);
+  check("permanent failure: failed on attempt 1, no retry", [pf.retry, (await db.doc(`subtitle_jobs/${job4.id}/episodes/ep_1`).get()).data().status], [false, "failed"]);
+
+  // ---- style previews
+  const pin = C.validatePreviewInput({ ...showIn });
+  check("preview input reuses the SRT checks", [pin.ok, pin.value?.finalDir, C.validatePreviewInput({ ...showIn, nameFormat: "x" }).ok], [true, "Final Video/SRT", false]);
+  const pv = await C.createPreview(db, W, owner.uid, pin.value);
+  check("preview starts running; worker config has the range and finals folder only", [pv.status, Object.keys(await C.previewConfig(db, pv.id)).sort().join(",")], ["running", "crop16x9,episodeFrom,episodeTo,episodes,finalDir,folderId,mode,sheetId,showName,status"]);
+  const jpg = "/9j/" + "A".repeat(100);
+  check("a non-JPEG or oversized image is refused", [(await C.finishPreview(db, pv.id, { ok: true, images: { yellow: jpg, solid: "iVBORw0KGgo=", house: jpg } })).status, (await C.finishPreview(db, pv.id, { ok: true, images: { yellow: jpg, solid: "/9j/" + "A".repeat(260000), house: jpg } })).status], [400, 400]);
+  await C.finishPreview(db, pv.id, { ok: true, images: { yellow: jpg, solid: jpg, house: jpg }, line: "I never\u0000 asked", episode: 3, videoName: "EP 3.mp4", extra: "x" });
+  const pdone = await C.getPreview(db, pv.id);
+  check("ready preview: three data-URL images, line cleaned, the episode used", [pdone.status, Object.keys(pdone.images).sort().join(","), pdone.images.solid.startsWith("data:image/jpeg;base64,/9j/"), pdone.line, pdone.episode, "input" in pdone], ["ready", "house,solid,yellow", true, "I never asked", 3, false]);
+  check("a finished preview cannot be overwritten, and its config is gone", [(await C.finishPreview(db, pv.id, { ok: false, error: "x" })).ok, (await C.getPreview(db, pv.id)).status, await C.previewConfig(db, pv.id)], [true, "ready", null]);
+  const pv2 = await C.createPreview(db, W, owner.uid, pin.value);
+  await C.finishPreview(db, pv2.id, { ok: false, error: "No episode in the range has a video in the folder yet." });
+  check("failed preview keeps the reason", [(await C.getPreview(db, pv2.id)).status, (await C.getPreview(db, pv2.id)).error], ["failed", "No episode in the range has a video in the folder yet."]);
+  const pv3 = await C.createPreview(db, W, owner.uid, pin.value);
+  check("a preview the worker never answered fails after 10 minutes", (await C.getPreview(db, pv3.id, Date.now() + 11 * 60 * 1000)).status, "failed");
 
   console.log(state.failed ? `\n${state.failed} FAILED` : "\nALL PASSED");
   for (const d of (await db.collection("subtitle_jobs").where("workspaceId", "==", W).get()).docs) await db.recursiveDelete(d.ref);
+  for (const col of ["subtitle_shows", "subtitle_previews"]) for (const d of (await db.collection(col).where("workspaceId", "==", W).get()).docs) await d.ref.delete();
   await purge(); process.exit(state.failed ? 1 : 0);
-})().catch(async (e) => { console.error(String(e.stack || e.message).slice(0, 1200)); try { for (const d of (await db.collection("subtitle_jobs").get()).docs) if (String(d.data().workspaceId || "").startsWith("qa-")) await db.recursiveDelete(d.ref); await purge(); } catch {} process.exit(1); });
+})().catch(async (e) => { console.error(String(e.stack || e.message).slice(0, 1200)); try { for (const col of ["subtitle_jobs", "subtitle_shows", "subtitle_previews"]) for (const d of (await db.collection(col).get()).docs) if (String(d.data().workspaceId || "").startsWith("qa-")) await db.recursiveDelete(d.ref); await purge(); } catch {} process.exit(1); });

@@ -44,6 +44,12 @@ def _item(d: dict) -> DriveItem:
     return DriveItem(d["id"], d.get("name", ""), d.get("mimeType", ""), int(d.get("size", 0) or 0), d.get("modifiedTime", ""), (d.get("parents") or [None])[0])
 
 
+class GoogleError(RuntimeError):
+    def __init__(self, status: int, message: str):
+        super().__init__(message)
+        self.status = status
+
+
 class GoogleStore:
     def __init__(self, token: Callable[[], str], session: requests.Session | None = None, sleep: Callable[[float], None] = time.sleep):
         self.token = token
@@ -59,7 +65,7 @@ class GoogleStore:
             if r.status_code in (429, 500, 502, 503, 504) and attempt < 5:
                 self.sleep(min(2 ** attempt, 30))
                 continue
-            raise RuntimeError(f"Google {method} {url.split('?')[0].rsplit('/', 2)[-2:]} answered {r.status_code}: {r.text[:200]}")
+            raise GoogleError(r.status_code, f"Google {method} {url.split('?')[0].rsplit('/', 2)[-2:]} answered {r.status_code}: {r.text[:200]}")
         raise RuntimeError("unreachable")
 
     # ---- Drive
@@ -98,11 +104,13 @@ class GoogleStore:
             os.unlink(path)
 
     def ensure_folder(self, parent_id: str, name: str) -> str:
-        for it in self.list_children(parent_id):
-            if it.is_folder and it.name == name:
-                return it.id
-        r = self._req("POST", f"{DRIVE}/files", params={"supportsAllDrives": "true", "fields": "id"}, json={"name": name, "mimeType": "application/vnd.google-apps.folder", "parents": [parent_id]})
-        return r.json()["id"]
+        """A folder path under parent ('Final Video/SRT' makes or reuses each level)."""
+        for part in [p.strip() for p in name.split("/") if p.strip()]:
+            found = next((it.id for it in self.list_children(parent_id) if it.is_folder and it.name.strip().lower() == part.lower()), None)
+            if found is None:
+                found = self._req("POST", f"{DRIVE}/files", params={"supportsAllDrives": "true", "fields": "id"}, json={"name": part, "mimeType": "application/vnd.google-apps.folder", "parents": [parent_id]}).json()["id"]
+            parent_id = found
+        return parent_id
 
     def upload(self, parent_id: str, path: str, name: str, mime: str, replace_id: str | None = None) -> DriveItem:
         size = os.path.getsize(path)

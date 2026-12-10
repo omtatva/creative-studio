@@ -7,7 +7,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 from subtitle_worker import episodes as ep
 from subtitle_worker import runner, sheet
-from subtitle_worker.google import GoogleStore, _item
+from subtitle_worker.google import GoogleError, GoogleStore, _item
 from subtitle_worker.store import DriveItem
 
 FOLDER = "application/vnd.google-apps.folder"
@@ -41,13 +41,14 @@ class FakeStore:
         return self.docs[file_id]
 
     def ensure_folder(self, parent_id, name):
-        for it in self.children.get(parent_id, []):
-            if it.is_folder and it.name == name:
-                return it.id
-        self.next += 1
-        fid = f"folder{self.next}"
-        self.children.setdefault(parent_id, []).append(item(fid, name, FOLDER, 0))
-        return fid
+        for part in name.split("/"):
+            found = next((it.id for it in self.children.get(parent_id, []) if it.is_folder and it.name.lower() == part.lower()), None)
+            if found is None:
+                self.next += 1
+                found = f"folder{self.next}"
+                self.children.setdefault(parent_id, []).append(item(found, part, FOLDER, 0))
+            parent_id = found
+        return parent_id
 
     def upload(self, parent_id, path, name, mime, replace_id=None):
         self.next += 1
@@ -58,6 +59,8 @@ class FakeStore:
         return up
 
     def sheet_tabs(self, sheet_id):
+        if sheet_id in getattr(self, "refuse", ()):
+            raise GoogleError(403, f"Google GET ['spreadsheets', '{sheet_id}'] answered 403: PERMISSION_DENIED")
         return list(self.tabs[sheet_id])
 
     def sheet_values(self, sheet_id, tab):
@@ -100,9 +103,21 @@ class FakeFeedo:
         e["status"], e["result"] = result["status"], result
         return {"ok": True}
 
-    def fail(self, job_id, episode_id, claim_id, reason):
+    def fail(self, job_id, episode_id, claim_id, reason, permanent=False):
         e = self.eps[int(episode_id[3:])]
-        e["status"], e["reason"] = ("failed" if e["attempts"] >= 3 else "waiting"), reason
+        e["status"], e["reason"] = ("failed" if permanent or e["attempts"] >= 3 else "waiting"), reason
+        return {"ok": True}
+
+    def job_error(self, job_id, message):
+        self.calls.append("job_error")
+        self.job_message = message
+        return {"ok": True}
+
+    def preview_config(self, preview_id):
+        return self.cfg
+
+    def preview_done(self, preview_id, result):
+        self.preview = result
         return {"ok": True}
 
 
@@ -113,7 +128,7 @@ class FakePipeline:
         self.outcomes, self.boom, self.calls = outcomes or {}, set(boom), []
 
     def run(self, video, script, mode, out_dir, name, style="yellow", expect_seconds=None, threads=4, also_srt=False, **kw):
-        self.calls.append(dict(mode=mode, name=name, style=style, expect=expect_seconds, script=script, also_srt=also_srt, threads=threads))
+        self.calls.append(dict(mode=mode, name=name, style=style, expect=expect_seconds, script=script, also_srt=also_srt, threads=threads, kbps=kw.get("kbps"), crop=kw.get("crop16x9")))
         if name in self.boom:
             raise RuntimeError("ffmpeg exploded")
         os.makedirs(out_dir, exist_ok=True)
@@ -125,12 +140,12 @@ class FakePipeline:
                 fh.write("1\n00:00:00,000 --> 00:00:01,000\nx\n")
             return {**base, "reasons": ["script matches only 4.9% of what is said"], "script": {"match_pct": 4.9}, "files": [draft]}
         files = []
-        if mode in ("srt", "burn") and (mode == "srt" or also_srt):
+        if mode in ("srt", "burn", "show") and (mode == "srt" or also_srt):
             p = os.path.join(out_dir, f"{name}.srt")
             with open(p, "w") as fh:
                 fh.write("1\n00:00:00,000 --> 00:00:01,000\nhi\n")
             files.append(p)
-        if mode in ("resize", "burn"):
+        if mode in ("resize", "burn", "show"):
             p = os.path.join(out_dir, f"{name}.mp4")
             with open(p, "wb") as fh:
                 fh.write(b"v" * 64)
@@ -332,7 +347,96 @@ class Runner(unittest.TestCase):
         self.assertEqual(p.calls[0]["threads"], 2)
 
     def test_names_follow_the_pattern(self):
-        self.assertEqual([runner.episode_name(p, 7) for p in ("EP {ep}", "Ep {ep:02d}", "{ep}")], ["EP 7", "Ep 07", "7"])
+        self.assertEqual([runner.episode_name(p, 7) for p in ("EP {ep}", "Ep {ep:02d}", "{ep}", "Ep_{ep}")], ["EP 7", "Ep 07", "7", "Ep_7"])
+        with self.assertRaises(ValueError):
+            runner.episode_name("{ep.__class__}", 7)
+
+    def test_show_mode_uses_the_show_settings(self):
+        st, cfg = make_world(mode="show", episodes=(1, 1), also_srt=True)
+        cfg.update(nameFormat="Ep {ep:02d}", finalDir="Final Video/SRT", kbps=6400, crop16x9=True, style="house")
+        p = FakePipeline()
+        runner.run_task(st, FakeFeedo(cfg), "J", 0, "w", pipeline=p)
+        self.assertEqual(p.calls[0]["name"], "Ep 01")
+        self.assertEqual((p.calls[0]["mode"], p.calls[0]["style"], p.calls[0]["kbps"], p.calls[0]["crop"]), ("show", "house", 6400, True))
+        top = next(it for it in st.children["ROOT"] if it.name == "Final Video")
+        inner = next(it for it in st.children[top.id] if it.name == "SRT")
+        self.assertEqual(sorted(n for parent, n, _ in st.uploads if parent == inner.id), ["Ep 01.mp4", "Ep 01.srt"])
+
+    def test_an_existing_nested_finals_folder_is_found_and_skipped_when_looking_for_videos(self):
+        st, cfg = make_world(mode="show", episodes=(1, 2))
+        st.children["ROOT"].append(item("fv", "Final Video", FOLDER, 0))
+        st.children["fv"] = [item("fvs", "SRT", FOLDER, 0)]
+        st.children["fvs"] = [item("old1", "EP 1.mp4")]
+        cfg.update(finalDir="Final Video/SRT")
+        f = FakeFeedo(cfg)
+        runner.run_task(st, f, "J", 0, "w", pipeline=FakePipeline())
+        self.assertEqual(f.eps[1]["status"], "ok")                 # EP 1 already delivered there
+        self.assertNotIn("old1", st.downloads)
+
+    def test_a_bad_name_format_stops_the_job_with_a_reason(self):
+        st, cfg = make_world(episodes=(1, 1))
+        cfg["nameFormat"] = "EP {ep} {ep}"
+        f = FakeFeedo(cfg)
+        with self.assertRaises(ValueError):
+            runner.run_task(st, f, "J", 0, "w", pipeline=FakePipeline())
+        self.assertIn("file name format", f.job_message)
+
+    def test_an_unshared_sheet_is_shown_on_the_job(self):
+        st, cfg = make_world(episodes=(1, 1))
+        st.refuse = {"S1"}
+        f = FakeFeedo(cfg)
+        with self.assertRaises(GoogleError):
+            runner.run_task(st, f, "J", 0, "w", pipeline=FakePipeline())
+        self.assertIn("share it (Viewer) with feedo-subtitle-worker@", f.job_message)
+        g = FakeFeedo(cfg)
+        with self.assertRaises(GoogleError):
+            runner.run_task(st, g, "J", 2, "w", pipeline=FakePipeline())
+        self.assertNotIn("job_error", g.calls)                    # only task 0 reports it
+
+    def test_no_access_fails_at_once_without_retrying(self):
+        st, cfg = make_world(episodes=(1, 1))
+
+        class Refusing(FakePipeline):
+            def run(self, *a, **kw):
+                self.calls.append(1)
+                raise GoogleError(403, "Google PUT ['v3', 'files'] answered 403: Service Accounts do not have storage quota.")
+
+        f, p = FakeFeedo(cfg), Refusing()
+        runner.run_task(st, f, "J", 0, "w", pipeline=p)
+        self.assertEqual(len(p.calls), 1)
+        self.assertEqual(f.eps[1]["status"], "failed")
+        self.assertIn("Shared drive", f.eps[1]["reason"])
+
+    def test_preview_sends_back_one_image_per_look_and_writes_nothing_to_drive(self):
+        st, cfg = make_world(mode="show", episodes=(3, 5))
+        cfg.update(crop16x9=True)
+
+        class Pv(FakePipeline):
+            def preview(self, video, out_dir, script, crop16x9=False):
+                os.makedirs(out_dir, exist_ok=True)
+                self.pv = (script, crop16x9)
+                files = {}
+                for s in ("yellow", "solid", "house"):
+                    files[s] = os.path.join(out_dir, s + ".jpg")
+                    with open(files[s], "wb") as fh:
+                        fh.write(b"jpg-" + s.encode())
+                return {"line": "A real line.", "seconds": 60.0, "source": {"width": 1080, "height": 1080}, "files": files}
+
+        f, p = FakeFeedo(cfg), Pv()
+        r = runner.run_preview(st, f, "P1", pipeline=p)
+        self.assertTrue(r["ok"])
+        self.assertEqual(r["episode"], 3)                       # the first episode in range with a video (EP 3 has no script link)
+        self.assertEqual(p.pv, (None, True))
+        self.assertEqual(sorted(r["images"]), ["house", "solid", "yellow"])
+        self.assertEqual(st.uploads, [])
+        self.assertIs(f.preview, r)
+
+    def test_preview_without_any_video_says_so(self):
+        st, cfg = make_world(mode="show", episodes=(40, 41))
+        f = FakeFeedo(cfg)
+        r = runner.run_preview(st, f, "P1", pipeline=FakePipeline())
+        self.assertFalse(r["ok"])
+        self.assertIn("No episode in the range has a video", f.preview["error"])
 
 
 class FakeResponse:

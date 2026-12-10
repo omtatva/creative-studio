@@ -32,10 +32,31 @@ def walk(store: Store, folder_id: str, skip_ids: set[str], depth: int = 4) -> li
 
 
 def find_final_dir(store: Store, root_id: str, name: str = DEFAULT_FINAL_DIR) -> DriveItem | None:
-    for it in store.list_children(root_id):
-        if it.is_folder and it.name.strip().lower() == name.lower():
-            return it
-    return None
+    """The finals folder under the show folder; 'Final Video/SRT' is a folder inside a folder."""
+    found: DriveItem | None = None
+    parent = root_id
+    for part in [p.strip() for p in name.split("/") if p.strip()]:
+        found = next((it for it in store.list_children(parent) if it.is_folder and it.name.strip().lower() == part.lower()), None)
+        if found is None:
+            return None
+        parent = found.id
+    return found
+
+
+NAME_RE = re.compile(r"^[^{}/\\]*\{ep(?::0[1-4]d)?\}[^{}/\\]*$")
+
+
+def valid_name_format(fmt: str) -> bool:
+    """'EP {ep}', 'Ep {ep:02d}', 'Ep_{ep}', '{ep}' ... exactly one episode number, nothing else to fill in, no folders."""
+    return bool(NAME_RE.match(fmt or "")) and len(fmt) <= 60
+
+
+def episode_name(fmt: str, n: int) -> str:
+    m = re.search(r"\{ep(?::0([1-4])d)?\}", fmt)
+    if not m or not valid_name_format(fmt):
+        raise ValueError(f"bad file name format: {fmt!r}")
+    num = str(n).zfill(int(m.group(1))) if m.group(1) else str(n)
+    return fmt[:m.start()] + num + fmt[m.end():]
 
 
 def pick_video(files: list[DriveItem], episode: int) -> DriveItem | None:

@@ -6,9 +6,9 @@ import unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
-from subtitle_worker import ass, media, pipeline
+from subtitle_worker import ass, looks, media, pipeline
 from subtitle_worker.align import Heard, Timed, align, norm
-from subtitle_worker.cues import Cue, CueRules, make_cues, to_srt, wrap_lines
+from subtitle_worker.cues import Cue, CueRules, make_cues, make_cues_fit, to_srt, wrap_lines
 from subtitle_worker.script_text import clean_script
 
 
@@ -133,6 +133,59 @@ class Looks(unittest.TestCase):
         self.assertEqual(ass.rules_for("house").max_lines, 1)
 
 
+class DeliveredLooks(unittest.TestCase):
+    def test_line_breaking_follows_each_look(self):
+        long = "I told you already that I am not going back there"
+        y, so, h = looks.look_for("yellow"), looks.look_for("solid"), looks.look_for("house")
+        self.assertEqual(len(so.lines(long)), 2)
+        self.assertTrue(all(so.width(l) <= so.max_w for l in so.lines("I told you already that I am")))
+        self.assertEqual(len(h.lines(long)), 1)                   # house is always one line
+        self.assertFalse(h.fits(long))
+        self.assertTrue(y.max_w > so.max_w)                       # yellow allows wider lines
+        self.assertEqual(so.lines("Short."), ["Short."])
+
+    def test_strips_sit_where_they_were_measured(self):
+        so = looks.Solid()
+        y0, y1 = so.region()
+        im = so.render(so.lines("One line"))
+        self.assertEqual(im.size, (1080, y1 - y0))
+        a = im.getchannel("A")
+        rows = [y for y in range(im.size[1]) if a.getpixel((540, y)) == 255]
+        self.assertAlmostEqual(y0 + rows[-1], 1047, delta=1)       # box bottom
+        self.assertEqual(im.getpixel((540 - 30, rows[0] + 3))[:3], (255, 255, 255))
+        h = looks.House()
+        hy0, _ = h.region()
+        self.assertAlmostEqual(hy0, 914, delta=1)
+        self.assertEqual(looks.Yellow().render(["Hi"]).size[0], 1080)
+        self.assertEqual(looks.Solid(720, 720).region()[1] <= 720, True)
+
+    def test_yellow_letters_are_the_delivered_yellow(self):
+        import numpy as np
+        y = looks.Yellow()
+        px = np.asarray(y.render(["HELLO"]))
+        solid = px[px[..., 3] == 255][:, :3]
+        self.assertTrue(len(solid) > 0)
+        self.assertTrue(((abs(solid.astype(int) - [250, 224, 7]) <= 2).all(axis=1)).any())
+
+    def test_cues_fit_the_look_and_break_in_good_places(self):
+        so = looks.look_for("solid")
+        text = "When the storm finally passed, she walked out to the porch and looked at the sky for a long time."
+        words = [Timed(i * 0.35, i * 0.35 + 0.3, w) for i, w in enumerate(text.split())]
+        cues = make_cues_fit(words, so.fits, 8, 4.5)
+        self.assertEqual(" ".join(c.text for c in cues), text)
+        for c in cues:
+            self.assertLessEqual(len(c.words), 8)
+            self.assertTrue(so.fits(c.text), c.text)
+            self.assertNotIn(c.words[-1].lower(), {"the", "a", "to", "of"})
+        h = looks.look_for("house")
+        self.assertTrue(all(h.fits(c.text) for c in make_cues_fit(words, h.fits, 7, 4.0)))
+
+    def test_srt_breaks_lines_like_the_picture(self):
+        so = looks.look_for("solid")
+        srt = to_srt([Cue(0, 2, "I told you already that I am not going back there".split())], lines_of=so.lines)
+        self.assertEqual(len(srt.strip().split("\n")), 4)
+
+
 class Checks(unittest.TestCase):
     def p(self, w=1080, h=1080, sar=1.0, v=100.0, a=100.0):
         return media.Probe(w, h, sar, v, a, 25.0, 1)
@@ -158,28 +211,67 @@ class Retry(unittest.TestCase):
 
 @unittest.skipUnless(os.environ.get("SUBW_FFMPEG_TESTS", "1") == "1", "ffmpeg tests disabled")
 class RealFfmpeg(unittest.TestCase):
-    def test_burn_and_resize_a_small_640_video(self):
+    def make(self, d, size="640x640", dur=4):
+        src = os.path.join(d, f"src{size}.mp4")
+        media.run_ffmpeg(["-f", "lavfi", "-i", f"color=c=0x404040:size={size}:rate=25:duration={dur}", "-f", "lavfi", "-i", f"sine=frequency=440:duration={dur}",
+                          "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest", src])
+        return src
+
+    def pixel(self, video, t, d, x, y):
+        from PIL import Image
+        png = os.path.join(d, "f.png")
+        media.run_ffmpeg(["-ss", str(t), "-i", video, "-frames:v", "1", png])
+        return Image.open(png).convert("RGB").getpixel((x, y))
+
+    def test_burned_looks_show_only_while_their_cue_runs(self):
         with tempfile.TemporaryDirectory() as d:
-            src = os.path.join(d, "src.mp4")
-            media.run_ffmpeg(["-f", "lavfi", "-i", "testsrc=size=640x640:rate=25:duration=4", "-f", "lavfi", "-i", "sine=frequency=440:duration=4",
-                              "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest", src])
+            src = self.make(d)
             with open(src, "rb") as fh:
                 before = fh.read()
             cues = [Cue(0.5, 2.0, "Two lines of words appear here for the test".split()), Cue(2.2, 3.5, ["Second", "cue"])]
             for style in ("yellow", "solid", "house"):
-                with open(os.path.join(d, "subs.ass"), "w", encoding="utf-8") as fh:
-                    fh.write(ass.to_ass(cues, style))
+                look = looks.look_for(style)
+                wd = os.path.join(d, style)
+                os.makedirs(wd)
+                ov = looks.write_overlay(cues, look, wd, 4.0)
                 out = os.path.join(d, f"{style}.mp4")
-                media.encode(src, out, d, "subs.ass")
+                media.encode(src, out, wd, ov)
                 o = media.probe(out)
                 self.assertEqual((o.width, o.height), (1080, 1080))
                 self.assertTrue(o.square)
                 self.assertAlmostEqual(o.video_seconds, 4.0, delta=0.3)
+                if style == "solid":           # the white box is there at 1.0 s, gone at 3.8 s
+                    self.assertGreater(min(self.pixel(out, 1.0, d, 540, 1040)), 230)
+                    self.assertLess(max(self.pixel(out, 3.8, d, 540, 1040)), 90)
+                if style == "house":           # 50% white over grey 64 -> about 160
+                    self.assertTrue(140 < self.pixel(out, 1.0, d, 400, 920)[0] < 180, self.pixel(out, 1.0, d, 400, 920))
             out = os.path.join(d, "plain.mp4")
             media.encode(src, out, d)
             self.assertEqual(media.probe(out).width, 1080)
             with open(src, "rb") as fh:
                 self.assertEqual(fh.read(), before)  # the source is only read
+
+    def test_wide_video_is_centre_cropped_only_when_the_show_says_so(self):
+        with tempfile.TemporaryDirectory() as d:
+            src = self.make(d, "1280x720", 2)
+            p = media.probe(src)
+            self.assertTrue(media.is_wide(p))
+            self.assertTrue(any("1:1" in r for r in pipeline._checks(p, "show", None, 3.0, 1.0)))
+            self.assertEqual(pipeline._checks(p, "show", None, 3.0, 1.0, crop16x9=True), [])
+            out = os.path.join(d, "c.mp4")
+            media.encode(src, out, d, None, crop=True)
+            o = media.probe(out)
+            self.assertEqual((o.width, o.height, o.square), (1080, 1080, True))
+
+    def test_preview_draws_each_look_on_a_real_frame(self):
+        with tempfile.TemporaryDirectory() as d:
+            src = self.make(d, "720x720", 3)
+            r = pipeline.preview(src, os.path.join(d, "pv"), "She walked in. I never asked you to come back here, Ryan. Go.", at=60)
+            self.assertEqual(sorted(r["files"]), ["house", "solid", "yellow"])
+            self.assertEqual(r["line"], "I never asked you to come back here, Ryan.")
+            self.assertAlmostEqual(r["seconds"], 1.5, delta=0.1)       # a short video: its middle
+            from PIL import Image
+            self.assertEqual(Image.open(r["files"]["solid"]).size, (720, 720))
 
 
 if __name__ == "__main__":

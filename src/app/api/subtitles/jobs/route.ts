@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { verifyRequestAuth, AuthVerificationError } from "@/lib/server/firebaseAdmin";
 import { enforceRateLimit, RateLimitExceededError } from "@/lib/server/rateLimit";
 import { managerOf } from "@/lib/server/subtitleAccess";
-import { createJob, db, listJobs, startSubtitleWorker, subtitleWorkerConfigured, validateJobInput } from "@/lib/server/subtitleJobs";
+import { createJob, db, listJobs, listShows, saveShow, startSubtitleWorker, subtitleWorkerConfigured, validateJobInput } from "@/lib/server/subtitleJobs";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -15,17 +15,19 @@ async function authed(request: NextRequest): Promise<{ uid: string } | NextRespo
   }
 }
 
-/** GET ?workspaceId= -> this workspace's subtitle jobs, newest first. */
+/** GET ?workspaceId= -> this workspace's subtitle jobs (newest first) and its saved shows. */
 export async function GET(request: NextRequest) {
   const a = await authed(request);
   if (a instanceof NextResponse) return a;
   const workspaceId = request.nextUrl.searchParams.get("workspaceId") ?? "";
   if (!workspaceId) return NextResponse.json({ error: "workspaceId is required." }, { status: 400 });
   if (!(await managerOf(a.uid, workspaceId)).ok) return NextResponse.json({ error: "Only a workspace owner or admin can use subtitle jobs." }, { status: 403 });
-  return NextResponse.json({ jobs: await listJobs(db(), workspaceId), workerConfigured: subtitleWorkerConfigured() }, { headers: { "Cache-Control": "no-store" } });
+  const [jobs, shows] = await Promise.all([listJobs(db(), workspaceId), listShows(db(), workspaceId)]);
+  return NextResponse.json({ jobs, shows, workerConfigured: subtitleWorkerConfigured() }, { headers: { "Cache-Control": "no-store" } });
 }
 
-/** POST { workspaceId, showName, sheetUrl, folderUrl, mode, style, episodeFrom/episodeTo | episodes, parallel, alsoSrt, redo } -> creates the job and starts the worker. */
+/** POST { workspaceId, showName, sheetUrl, folderUrl, mode, style, episodeFrom/episodeTo | episodes, parallel, alsoSrt, redo,
+ *        mode "show": finalDir, nameFormat, kbps, crop16x9, saveStyle } -> creates the job, saves the show's settings, and starts the worker. */
 export async function POST(request: NextRequest) {
   const a = await authed(request);
   if (a instanceof NextResponse) return a;
@@ -48,6 +50,7 @@ export async function POST(request: NextRequest) {
   const input = validateJobInput(body);
   if (!input.ok) return NextResponse.json({ error: input.error }, { status: 400 });
   const job = await createJob(db(), workspaceId, { uid: a.uid, displayName: who.displayName, photoURL: who.photoURL, email: who.email }, input.value);
+  await saveShow(db(), workspaceId, input.value, body.saveStyle === true).catch(() => undefined);   // remembering the show must not block the run
   const started = await startSubtitleWorker(job.id);
   return NextResponse.json({ job: { ...job, message: started.ok ? null : started.error ?? null }, started: started.ok });
 }

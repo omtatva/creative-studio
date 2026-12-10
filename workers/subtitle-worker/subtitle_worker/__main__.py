@@ -1,4 +1,4 @@
-"""python -m subtitle_worker --video V --script S --mode srt|resize|burn --style yellow|solid|house --out DIR --name "EP 210" [--expect-seconds N]"""
+"""python -m subtitle_worker --video V --script S --mode show|burn|resize|srt --style yellow|solid|house --out DIR --name "EP 210" [--expect-seconds N]"""
 import argparse
 import json
 import sys
@@ -19,8 +19,10 @@ def main(argv=None) -> int:
     ap.add_argument("--fallback-model", default="large-v3-turbo")
     ap.add_argument("--threads", type=int, default=4)
     ap.add_argument("--also-srt", action="store_true")
+    ap.add_argument("--kbps", type=int, default=1800)
+    ap.add_argument("--crop16x9", action="store_true", help="cut a 16:9 video to its centre square instead of flagging it")
     a = ap.parse_args(argv)
-    res = pipeline.run(a.video, a.script, a.mode, a.out, a.name, a.style, a.expect_seconds, a.model, a.fallback_model or None, threads=a.threads, also_srt=a.also_srt)
+    res = pipeline.run(a.video, a.script, a.mode, a.out, a.name, a.style, a.expect_seconds, a.model, a.fallback_model or None, threads=a.threads, also_srt=a.also_srt, kbps=a.kbps, crop16x9=a.crop16x9)
     print(json.dumps(res, indent=1))
     return 0 if res["status"] == "ok" else 3
 

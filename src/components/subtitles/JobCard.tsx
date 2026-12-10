@@ -5,7 +5,7 @@ import { Card } from "@/components/ui/Card";
 import { Badge } from "@/components/ui/Badge";
 import { cn } from "@/lib/utils/cn";
 import { timeAgo } from "@/lib/utils/date";
-import { SUBTITLE_MODES, type SubtitleEpisode, type SubtitleEpisodeStatus, type SubtitleJob, type SubtitleJobStatus } from "@/types/subtitle.types";
+import { SUBTITLE_MODE_LABEL, SUBTITLE_STYLES, type SubtitleEpisode, type SubtitleEpisodeStatus, type SubtitleJob, type SubtitleJobStatus } from "@/types/subtitle.types";
 
 const JOB_BADGE: Record<SubtitleJobStatus, { label: string; variant: "default" | "success" | "warning" | "danger" | "info" }> = {
   queued: { label: "Waiting to start", variant: "default" },
@@ -32,7 +32,8 @@ export function JobCard({ job, episodes, isOpen, onToggle, onCancel }: { job: Su
   const total = Math.max(1, c.total);
   const pct = (n: number) => `${(n / total) * 100}%`;
   const range = job.episodes ? `${job.episodes.length} episodes` : `EP ${job.episodeFrom}–${job.episodeTo}`;
-  const modeLabel = SUBTITLE_MODES.find((m) => m.key === job.mode)?.label ?? job.mode;
+  const modeLabel = SUBTITLE_MODE_LABEL[job.mode] ?? job.mode;
+  const look = SUBTITLE_STYLES.find((s) => s.key === job.style)?.name ?? job.style;
   const live = job.status === "queued" || job.status === "running";
   const badge = JOB_BADGE[job.status];
 
@@ -41,7 +42,7 @@ export function JobCard({ job, episodes, isOpen, onToggle, onCancel }: { job: Su
       <div className="flex items-start gap-3">
         <button type="button" onClick={onToggle} aria-expanded={isOpen} className="min-w-0 flex-1 text-left">
           <p className="truncate text-sm font-semibold text-foreground">{job.showName} · {range}</p>
-          <p className="text-xs text-foreground-muted">{modeLabel}{job.mode === "burn" ? ` · ${job.style}` : ""} · started {timeAgo(job.createdAt)} by {job.createdBy.displayName}</p>
+          <p className="text-xs text-foreground-muted">{modeLabel}{job.mode === "burn" || job.mode === "show" ? ` · ${look}` : ""}{job.mode === "show" && job.finalDir ? ` · into ${job.finalDir}` : ""} · started {timeAgo(job.createdAt)} by {job.createdBy.displayName}</p>
         </button>
         <Badge variant={badge.variant}>{badge.label}</Badge>
         <button type="button" onClick={onToggle} aria-label={isOpen ? "Hide episodes" : "Show episodes"} className="rounded-theme p-1 text-foreground-muted hover:bg-surface-muted">
