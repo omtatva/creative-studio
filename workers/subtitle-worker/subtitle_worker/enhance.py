@@ -99,8 +99,8 @@ class Enhancer:
         self.tile = tile
         self.bg_model = load_general(0.5, self.device, weights)
         self.face_model = load_general(1.0, self.device, weights)
-        if self.device != "cpu":  # same picture, about 30% faster: tuned conv kernels for our fixed sizes, and the NHWC layout the GPU prefers
-            torch.backends.cudnn.benchmark = True
+        # No cudnn.benchmark: the face crops change size from scene to scene and every new size would be re-tuned (slower over a whole episode).
+        if self.device != "cpu":  # the NHWC layout the GPU prefers; same picture
             for m in (self.bg_model, self.face_model):
                 m.to(memory_format=torch.channels_last)
         self.det = None
