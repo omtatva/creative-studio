@@ -160,7 +160,7 @@ export function NewJobForm({ workspaceId, shows, onCreate, isCreating, workerCon
       <form onSubmit={submit} className="flex flex-col gap-5">
         <div>
           <p className="mb-2 text-xs font-semibold uppercase tracking-wide text-foreground-muted">What to make</p>
-          <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
             {SUBTITLE_MODES.map((m) => (
               <button type="button" key={m.key} onClick={() => setMode(m.key)} aria-pressed={mode === m.key}
                 className={cn("rounded-theme border p-3 text-left transition-all", mode === m.key ? "-translate-y-0.5 border-primary bg-primary/5 shadow-[0_4px_0_rgb(var(--color-primary)/0.3)]" : "border-border hover:-translate-y-0.5 hover:bg-surface-muted")}>

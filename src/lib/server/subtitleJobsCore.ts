@@ -406,10 +406,37 @@ export async function reconcile(db: Firestore, jobId: string, now = Date.now()):
 }
 
 /** What the worker needs to know about its job (never anything about the workspace or other jobs). */
+/**
+ * Every folder our jobs write into under this show folder: "Finals" (SRT / burn / resize), every earlier job's finals and upscaled folders, and the
+ * show's saved folders. The worker never takes a video from them as the source (an already-subtitled final taken as the source gets a second set
+ * of subtitles burned on top: seen on 2026-12-11).
+ */
+export async function outputDirs(db: Firestore, workspaceId: string, folderId: string, showName: string): Promise<string[]> {
+  const names = new Map<string, string>();
+  const add = (v: unknown) => {
+    const s = typeof v === "string" ? v.trim() : "";
+    if (s && !names.has(s.toLowerCase())) names.set(s.toLowerCase(), s);
+  };
+  add("Finals");
+  const jobs = await jobsCol(db).where("workspaceId", "==", workspaceId).get();   // the folder is matched here (no extra index)
+  for (const d of jobs.docs) {
+    const j = d.data() as SubtitleJob;
+    if (j.folderId === folderId) { add(j.finalDir); add(j.upscaleDir); }
+  }
+  const show = await showsCol(db).doc(showDocId(workspaceId, showName)).get();
+  if (show.exists) {
+    const s = show.data() as Record<string, unknown>;
+    add(s.finalDir); add(s.upscaleDir); add(s.upscaleSrtDir);
+  }
+  return [...names.values()].slice(0, 40);
+}
+
 export async function workerConfig(db: Firestore, jobId: string) {
   const job = await getJob(db, jobId);
   if (!job) return null;
+  const skipDirs = await outputDirs(db, job.workspaceId, job.folderId, job.showName);
   return {
+    skipDirs,
     status: job.status, showName: job.showName, sheetId: job.sheetId, folderId: job.folderId, mode: job.mode, style: job.style,
     episodeFrom: job.episodeFrom, episodeTo: job.episodeTo, episodes: job.episodes, alsoSrt: job.alsoSrt, redo: job.redo, parallel: job.parallel,
     finalDir: job.finalDir ?? null, nameFormat: job.nameFormat ?? null, kbps: job.kbps ?? null, crop16x9: job.crop16x9 === true, upscaleDir: job.upscaleDir ?? null,
@@ -525,9 +552,10 @@ export async function setPreviewError(db: Firestore, previewId: string, error: s
 export async function previewConfig(db: Firestore, previewId: string) {
   const snap = await previewsCol(db).doc(previewId).get();
   if (!snap.exists) return null;
-  const { input, status } = snap.data() as { input: PreviewInput; status: string };
+  const { input, status, workspaceId } = snap.data() as { input: PreviewInput; status: string; workspaceId: string };
   if (status !== "running") return null;
-  return { status: "running", mode: input.upscale ? "upscale_show" : "show", showName: input.showName, sheetId: input.sheetId, folderId: input.folderId, episodeFrom: input.episodeFrom,
+  const skipDirs = await outputDirs(db, workspaceId, input.folderId, input.showName);
+  return { skipDirs, status: "running", mode: input.upscale ? "upscale_show" : "show", showName: input.showName, sheetId: input.sheetId, folderId: input.folderId, episodeFrom: input.episodeFrom,
     episodeTo: input.episodeTo, episodes: null, finalDir: input.finalDir, crop16x9: input.crop16x9, upscale: input.upscale === true, upscaleDir: input.upscaleDir ?? null };
 }
 

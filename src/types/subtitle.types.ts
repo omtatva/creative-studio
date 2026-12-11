@@ -19,8 +19,8 @@ export type SubtitleStyle = "yellow" | "solid" | "house";
 /** The choices offered when starting a job. */
 export const SUBTITLE_MODES: { key: SubtitleMode; label: string; hint: string }[] = [
   { key: "show", label: "SRT", hint: "Subtitled 1080x1080 video in the show's style, in the show's finals folder." },
-  { key: "upscale", label: "Upscale", hint: "AI-enhanced 1080x1080, no subtitles, in the Upscaled folder." },
-  { key: "upscale_show", label: "Upscale + SRT", hint: "The upscaled video, plus a subtitled copy and the .srt, in one run." },
+  // "Upscale" alone is not offered any more (2026-12-11): Upscale + SRT already delivers the clean upscaled video too. Old jobs still show.
+  { key: "upscale_show", label: "Upscale + SRT", hint: "Two folders: the upscaled video without subtitles, and the upscaled video with subtitles + the .srt." },
 ];
 export const SUBTITLE_MODE_LABEL: Record<SubtitleMode, string> = {
   show: "SRT", resize: "Resize to 1080", burn: "Resize + subtitles", srt: "SRT file only", upscale: "Upscale", upscale_show: "Upscale + SRT",

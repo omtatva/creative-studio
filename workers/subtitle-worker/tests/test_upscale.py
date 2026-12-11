@@ -64,6 +64,18 @@ class UpscaleRunner(unittest.TestCase):
         self.assertNotIn("Ep_1.proof.jpg", [u[1] for u in st.uploads])
         self.assertEqual(p.calls[0]["style"], "house")
 
+    def test_a_subtitled_final_is_never_taken_as_the_source(self):
+        st, cfg = upscale_world(episodes=(1, 1), old_upscaled=False)
+        # newer subtitled EP 1 copies from earlier runs: the default Finals folder and the show's own SRT folder (listed by Feedo)
+        st.children.setdefault("fin", []).append(item("burned1", "EP 1.mp4", modified="2026-12-10T00:00:00Z"))
+        st.children["ROOT"].append(item("fv", "Final Video", FOLDER, 0))
+        st.children["fv"] = [item("fvs", "SRT", FOLDER, 0)]
+        st.children["fvs"] = [item("srt1", "Ep 01.mp4", modified="2026-12-11T00:00:00Z")]
+        cfg["skipDirs"] = ["Finals", "Final Video/SRT", "Upscaled", "Upscaled + SRT"]
+        f = FakeFeedo(cfg)
+        runner.run_task(st, f, "J", 0, "w", pipeline=FakeUpscalePipeline())
+        self.assertEqual(st.downloads, ["v1"])                    # the raw episode, not a subtitled copy
+
     def test_an_existing_upscaled_file_is_left_alone_without_redo(self):
         st, cfg = upscale_world(episodes=(1, 1))
         f = FakeFeedo(cfg)

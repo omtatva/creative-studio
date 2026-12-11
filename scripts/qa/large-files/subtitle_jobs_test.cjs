@@ -97,7 +97,7 @@ const { db, state, check, mkUser, mkWorkspace, purge } = L;
   await C.completeEpisode(db, job2.id, "ep_10", cl.claimId, { status: "ok" });
   const fin = await C.getJob(db, job2.id);
   check("job turns done when nothing is waiting or running (no_video does not hold it open)", [fin.status, fin.counts.ok, fin.counts.no_video], ["done", 1, 1]);
-  check("worker config exposes only what the worker needs", Object.keys(await C.workerConfig(db, job2.id)).sort().join(","), "alsoSrt,crop16x9,episodeFrom,episodeTo,episodes,finalDir,folderId,kbps,mode,nameFormat,parallel,redo,sheetId,showName,status,style,upscaleDir");
+  check("worker config exposes only what the worker needs", Object.keys(await C.workerConfig(db, job2.id)).sort().join(","), "alsoSrt,crop16x9,episodeFrom,episodeTo,episodes,finalDir,folderId,kbps,mode,nameFormat,parallel,redo,sheetId,showName,skipDirs,status,style,upscaleDir");
 
   check("job list for a workspace is newest first and scoped to it", [(await C.listJobs(db, W)).map((j) => j.id), (await C.listJobs(db, "some-other-workspace")).length], [[job2.id, J], 0]);
   // ---- SRT mode ("show"): show settings
@@ -133,7 +133,7 @@ const { db, state, check, mkUser, mkWorkspace, purge } = L;
   const pin = C.validatePreviewInput({ ...showIn });
   check("preview input reuses the SRT checks", [pin.ok, pin.value?.finalDir, C.validatePreviewInput({ ...showIn, nameFormat: "x" }).ok], [true, "Final Video/SRT", false]);
   const pv = await C.createPreview(db, W, owner.uid, pin.value);
-  check("preview starts running; worker config has the range and finals folder only", [pv.status, Object.keys(await C.previewConfig(db, pv.id)).sort().join(",")], ["running", "crop16x9,episodeFrom,episodeTo,episodes,finalDir,folderId,mode,sheetId,showName,status,upscale,upscaleDir"]);
+  check("preview starts running; worker config has the range and finals folder only", [pv.status, Object.keys(await C.previewConfig(db, pv.id)).sort().join(",")], ["running", "crop16x9,episodeFrom,episodeTo,episodes,finalDir,folderId,mode,sheetId,showName,skipDirs,status,upscale,upscaleDir"]);
   const jpg = "/9j/" + "A".repeat(100);
   check("a non-JPEG or oversized image is refused", [(await C.finishPreview(db, pv.id, { ok: true, images: { yellow: jpg, solid: "iVBORw0KGgo=", house: jpg } })).status, (await C.finishPreview(db, pv.id, { ok: true, images: { yellow: jpg, solid: "/9j/" + "A".repeat(260000), house: jpg } })).status], [400, 400]);
   await C.finishPreview(db, pv.id, { ok: true, images: { yellow: jpg, solid: jpg, house: jpg }, line: "I never\u0000 asked", episode: 3, videoName: "EP 3.mp4", extra: "x" });
@@ -158,6 +158,7 @@ const { db, state, check, mkUser, mkWorkspace, purge } = L;
     [ubad({ upscaleSrtDir: "upscaled" }), ubad({ upscaleNameFormat: "Ep" }), ubad({ upscaleDir: "../x" }), ubad({ upscaleSrtDir: "" }), ubad({ parallel: 6 })], Array(5).fill(false));
   check("Upscale: a chosen look is kept", C.validateJobInput({ ...upIn, style: "yellow" }).value.style, "yellow");
   const uj = await C.createJob(db, W, actor, uv.value);
+  check("the worker skips every output folder of this show folder (Finals, earlier jobs' and the saved show's folders)", (await C.workerConfig(db, uj.id)).skipDirs.map((s) => s.toLowerCase()).filter((s) => ["finals", "final video/srt", "upscaled", "upscaled + srt"].includes(s)).sort(), ["final video/srt", "finals", "upscaled", "upscaled + srt"]);
   check("Upscale + SRT job config carries both folders to the worker", (({ mode, finalDir, upscaleDir, nameFormat, alsoSrt }) => [mode, finalDir, upscaleDir, nameFormat, alsoSrt])(await C.workerConfig(db, uj.id)), ["upscale_show", "Upscaled + SRT", "Upscaled", "Ep_{ep}", true]);
   await C.registerEpisodes(db, uj.id, [1, 2, 3].map((n) => ({ episode: n, name: `Ep_${n}`, status: "waiting" })));
   const [u1, u2, u3] = [(await C.claimEpisode(db, uj.id, "g")).claim, (await C.claimEpisode(db, uj.id, "g")).claim, (await C.claimEpisode(db, uj.id, "g")).claim];

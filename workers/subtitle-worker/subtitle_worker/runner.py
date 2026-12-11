@@ -80,8 +80,14 @@ def build_index(store: Store, cfg: dict, final_dir_name: str = ep.DEFAULT_FINAL_
     ud_name = upscale_dir(cfg)
     ud = ep.find_final_dir(store, idx.root_id, ud_name) if ud_name else None
     idx.upscale_dir_id = ud.id if ud else None
-    # finals are never taken for source videos (an upscaled Ep_7.mp4 would otherwise be the newest "EP 7")
-    idx.videos = ep.walk(store, idx.root_id, {d.id for d in (fd, ud) if d})
+    # Our outputs are never taken for source videos: an upscaled Ep_7.mp4, or a subtitled final, would otherwise be the newest "EP 7" (a subtitled
+    # final taken as the source got a second set of subtitles on top, 2026-12-11). Feedo lists every output folder of this show folder (skipDirs).
+    skip = {d.id for d in (fd, ud) if d}
+    for name in {ep.DEFAULT_FINAL_DIR, *[n for n in cfg.get("skipDirs") or [] if isinstance(n, str) and n.strip()]}:
+        d = ep.find_final_dir(store, idx.root_id, name)
+        if d:
+            skip.add(d.id)
+    idx.videos = ep.walk(store, idx.root_id, skip)
     idx.finals = [it for it in store.list_children(fd.id) if not it.is_folder] if fd else []
     return idx
 
