@@ -79,6 +79,11 @@ G6. **Feedo variables** in `apphosting.yaml`: `UPSCALE_WORKER_JOB=feedo-upscale-
     Until then upscale jobs are saved and wait with the note "The upscale worker isn't set up yet".
 G7. **First run**: ONE short episode, Upscale + SRT; measure frames per second and the cost, check both finals and the proof sheet, then a small range.
 
+Source-video fix (2026-12-11, commit f7da6da): our own output folders (Finals, every job's finals/upscaled folders for the show folder, the
+saved show's folders) are never taken as the source. DEPLOYED 2026-12-11: subtitle-worker v4
+asia-south1-docker.pkg.dev/creative-studio-176c0/feedo/subtitle-worker@sha256:fc40b001499a2dc719a7bf1c9797907caceba85b48276282b8e97066b2255dd7 and upscale-worker v3
+asia-southeast1-docker.pkg.dev/creative-studio-176c0/feedo/upscale-worker@sha256:85fbf0efbd00ffbcb342b976fb464dace3891c2ccddeaddbd50c99863db25179 (also: GPU starts
+while subtitles are made, channels_last); builder grants removed and checked.
 One episode per task (2026-12-11): Feedo starts the GPU job with taskCount = episodes in the job and MAX_EPISODES_PER_TASK=1, so each task is one
 episode (well under an hour; GPU tasks over an hour may be pre-empted) and the job's parallelism (5 = the quota) decides how many run at once. On SIGTERM
 (maintenance) the worker gives its episode back to the queue and exits 1; the job has --max-retries=1, so Cloud Run starts a new task that takes it.
