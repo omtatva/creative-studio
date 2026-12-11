@@ -160,6 +160,60 @@ class RealEncode(unittest.TestCase):
             res = upscale.run(src, None, "upscale", os.path.join(d, "out"), "Ep_1", enhance_fn=lambda *a: called.append(a))
             self.assertEqual((res["status"], res["grade"], called), ("flagged", "RED", []))
 
+    def test_a_wrong_script_stops_the_gpu_that_started_meanwhile(self):
+        from subtitle_worker import asr
+        from subtitle_worker.align import Heard as T
+        with tempfile.TemporaryDirectory() as d:
+            src = os.path.join(d, "src.mp4")
+            ff("-f", "lavfi", "-i", "testsrc2=size=720x720:rate=24", "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000", "-t", "2",
+               "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest", src)
+            script = os.path.join(d, "s.txt")
+            with open(script, "w", encoding="utf-8") as f:
+                f.write("completely different words that nobody says in this video at all")
+            started = []
+
+            def fake_enhance(video, out, crop, size):
+                started.append(True)
+                return {"frames": 1, "fps": 0}
+            old = asr.transcribe
+            asr.transcribe = lambda wav, model, threads: [T(0.0, 1.0, "hello there my friend")]
+            try:
+                res = upscale.run(src, script, "upscale_show", os.path.join(d, "out"), "Ep_1", enhance_fn=fake_enhance, fallback_model=None)
+            finally:
+                asr.transcribe = old
+            self.assertEqual((res["status"], res["grade"]), ("flagged", "RED"))
+            self.assertEqual(started, [True])                         # the GPU had started meanwhile ...
+            self.assertNotIn("enhance_s", res["timings"])             # ... and was stopped, no finals made
+            self.assertFalse(os.path.exists(os.path.join(d, "out", "Ep_1.mp4")))
+
+
+class StopEnhance(unittest.TestCase):
+    def test_enhance_video_stops_at_once_without_hanging(self):
+        import threading
+        from subtitle_worker import enhance as E
+
+        class Copy:  # stands in for the GPU: returns the frame as it is, and asks to stop after 5 frames
+            def __init__(self, stop):
+                self.stop, self.n, self._faces, self._last_small = stop, 0, None, None
+
+            def frame_u8(self, rgb):
+                self.n += 1
+                if self.n == 5:
+                    self.stop.set()
+                return rgb
+        with tempfile.TemporaryDirectory() as d:
+            src = os.path.join(d, "src.mp4")
+            ff("-f", "lavfi", "-i", "testsrc2=size=360x360:rate=24", "-t", "10", "-c:v", "libx264", "-pix_fmt", "yuv420p", src)
+            stop = threading.Event()
+            old = E._rate
+            E._rate = lambda ff_, s: "24"
+            try:
+                info = E.enhance_video(src, os.path.join(d, "x.mkv"), media.ffmpeg_path(), size=360, enhancer=Copy(stop), stop=stop)
+            finally:
+                E._rate = old
+            self.assertTrue(info["stopped"])
+            self.assertLess(info["frames"], 240)
+
 
 if __name__ == "__main__":
     unittest.main()

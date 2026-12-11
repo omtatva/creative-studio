@@ -109,58 +109,82 @@ def run(video: str, script: str | None, mode: str, out_dir: str, name: str, styl
         return res
 
     with tempfile.TemporaryDirectory(prefix="subw-up-") as work:
-        cues, look = None, None
-        if burned:
-            look = look_for(style, size, size)
-            wav = os.path.join(work, "audio.wav")
-            t = time.time(); media.extract_audio(video, wav); res["timings"]["audio_s"] = round(time.time() - t, 1)
-            t = time.time()
-            heard = asr.transcribe(wav, model, threads)
-            if script:
-                text = clean_script(read_script(script))
-                words, stats = align(text, heard)
-                used = model
-                if P.should_retry(stats.match_pct, retry_below, retry_floor, fallback_model, model):
-                    heard2 = asr.transcribe(wav, fallback_model, threads)
-                    words2, stats2 = align(text, heard2)
-                    if stats2.match_pct > stats.match_pct:
-                        words, stats, used, heard = words2, stats2, fallback_model, heard2
-                res["speech_model"] = used
-                res["script"] = {"words": stats.script_words, "match_pct": stats.match_pct, "unheard_passages": len(stats.unheard), "unscripted_passages": len(stats.unscripted)}
-                if stats.match_pct < ok_pct:
-                    why = f"script matches only {stats.match_pct}% of what is said (needs {ok_pct}%) - wrong video or wrong script?"
-                    hint = P.looks_like(heard, alt_scripts, ok_pct)
-                    if hint:
-                        why += f" It looks like EP {hint[0]} ({hint[1]}%)."
-                    res.update(status="flagged", grade="RED", reasons=[why])
-                    res["timings"]["speech_s"] = round(time.time() - t, 1)
-                    res["timings"]["total_s"] = round(time.time() - t0, 1)
-                    return res
-            else:
-                words = heard_words(heard)
-                res["speech_model"] = model
-                res["grade"] = "AMBER"
-                res["warnings"].append("No script in the sheet: subtitles are from the audio, so names may be misspelled.")
-            res["timings"]["speech_s"] = round(time.time() - t, 1)
-            cues = make_cues_fit(words, look.fits, look.max_words, 4.0 if look.max_lines == 1 else 4.5)
-            res["cues"] = len(cues)
-            probs, warns = check_cues(cues, src.video_seconds, look.lines, look.max_lines)
-            res["warnings"] += warns
-            if probs:
-                res.update(status="flagged", grade="RED", reasons=["Subtitle checks failed: " + "; ".join(probs)])
-                res["timings"]["total_s"] = round(time.time() - t0, 1)
-                return res
-
-        # ---- the GPU part: every frame enhanced once into a high-quality intermediate --------------------------------------
+        # The GPU starts at once and the subtitles are made meanwhile on the CPU (about 3 minutes saved per episode). If the subtitles turn
+        # the episode RED (wrong script, failed checks), the GPU is stopped right away, so a wrong episode costs only those minutes.
         inter = os.path.join(work, "enhanced.mkv")
-        t = time.time()
-        if enhance_fn is not None:  # tests
-            info = enhance_fn(video, inter, crop, size)
-        else:
-            from .enhance import enhance_video
-            info = enhance_video(video, inter, media.ffmpeg_path(), crop=crop, size=size, enhancer=enhancer)
-        res["timings"]["enhance_s"] = round(time.time() - t, 1)
-        res["enhance"] = info
+        stop, gpu = threading.Event(), {}
+
+        def do_enhance():
+            t = time.time()
+            try:
+                if enhance_fn is not None:  # tests
+                    gpu["info"] = enhance_fn(video, inter, crop, size)
+                else:
+                    from .enhance import enhance_video
+                    gpu["info"] = enhance_video(video, inter, media.ffmpeg_path(), crop=crop, size=size, enhancer=enhancer, stop=stop)
+            except BaseException as e:  # noqa: BLE001 - re-raised in the main thread
+                gpu["error"] = e
+            gpu["s"] = round(time.time() - t, 1)
+
+        gth = threading.Thread(target=do_enhance, daemon=True)
+        gth.start()
+
+        def red(**kw):
+            stop.set()
+            gth.join()
+            res.update(status="flagged", grade="RED", **kw)
+            res["timings"]["total_s"] = round(time.time() - t0, 1)
+            return res
+
+        try:
+            cues, look = None, None
+            if burned:
+                look = look_for(style, size, size)
+                wav = os.path.join(work, "audio.wav")
+                t = time.time(); media.extract_audio(video, wav); res["timings"]["audio_s"] = round(time.time() - t, 1)
+                t = time.time()
+                heard = asr.transcribe(wav, model, threads)
+                if script:
+                    text = clean_script(read_script(script))
+                    words, stats = align(text, heard)
+                    used = model
+                    if P.should_retry(stats.match_pct, retry_below, retry_floor, fallback_model, model):
+                        heard2 = asr.transcribe(wav, fallback_model, threads)
+                        words2, stats2 = align(text, heard2)
+                        if stats2.match_pct > stats.match_pct:
+                            words, stats, used, heard = words2, stats2, fallback_model, heard2
+                    res["speech_model"] = used
+                    res["script"] = {"words": stats.script_words, "match_pct": stats.match_pct, "unheard_passages": len(stats.unheard), "unscripted_passages": len(stats.unscripted)}
+                    if stats.match_pct < ok_pct:
+                        why = f"script matches only {stats.match_pct}% of what is said (needs {ok_pct}%) - wrong video or wrong script?"
+                        hint = P.looks_like(heard, alt_scripts, ok_pct)
+                        if hint:
+                            why += f" It looks like EP {hint[0]} ({hint[1]}%)."
+                        res["timings"]["speech_s"] = round(time.time() - t, 1)
+                        return red(reasons=[why])
+                else:
+                    words = heard_words(heard)
+                    res["speech_model"] = model
+                    res["grade"] = "AMBER"
+                    res["warnings"].append("No script in the sheet: subtitles are from the audio, so names may be misspelled.")
+                res["timings"]["speech_s"] = round(time.time() - t, 1)
+                cues = make_cues_fit(words, look.fits, look.max_words, 4.0 if look.max_lines == 1 else 4.5)
+                res["cues"] = len(cues)
+                probs, warns = check_cues(cues, src.video_seconds, look.lines, look.max_lines)
+                res["warnings"] += warns
+                if probs:
+                    return red(reasons=["Subtitle checks failed: " + "; ".join(probs)])
+        except BaseException:  # a crash or a platform stop while making subtitles: stop the GPU too
+            stop.set()
+            gth.join(timeout=60)
+            raise
+
+        # ---- wait for the GPU part: every frame enhanced once into a high-quality intermediate ------------------------------
+        gth.join()
+        if "error" in gpu:
+            raise gpu["error"]
+        res["timings"]["enhance_s"] = gpu["s"]
+        res["enhance"] = gpu["info"]
 
         # ---- the finals, encoded side by side --------------------------------------------------------------------------------
         up_dir = os.path.join(out_dir, "upscaled")
