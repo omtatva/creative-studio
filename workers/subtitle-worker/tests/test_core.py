@@ -3,6 +3,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
@@ -250,6 +251,38 @@ class RealFfmpeg(unittest.TestCase):
             self.assertEqual(media.probe(out).width, 1080)
             with open(src, "rb") as fh:
                 self.assertEqual(fh.read(), before)  # the source is only read
+
+    def test_final_bitrate_is_worked_out_like_the_kit(self):
+        self.assertEqual(media.kit_bitrate(577.3, 203_000_000, 1800)[0], 1736)    # first pass is 1.12 x this = 1944k
+        self.assertEqual(media.kit_bitrate(400.0, 2_000_000_000, 6400)[0], 6198)  # a show that delivers ~6.5 Mbps
+        self.assertEqual(media.kit_bitrate(577.3, 2_000_000_000, 6400)[0], 5991)  # longer: held back by the size limit
+        self.assertEqual(media.kit_bitrate(577.3, 40_000_000, 1800)[0], 1200)     # a small source is not blown up past the floor
+        self.assertLessEqual(media.kit_bitrate(36000, 10 ** 12, 6400)[1], media.SRT_LIMIT * 0.95)
+
+    def test_final_keeps_the_sources_own_sound(self):
+        def sound(path, d):
+            raw = os.path.join(d, os.path.basename(path) + ".aac")
+            media.run_ffmpeg(["-i", path, "-vn", "-c:a", "copy", "-f", "adts", raw])
+            with open(raw, "rb") as fh:
+                return fh.read()
+        with tempfile.TemporaryDirectory() as d:
+            src = self.make(d, "720x720", 3)
+            out = os.path.join(d, "kept.mp4")
+            media.encode(src, out, d)
+            self.assertEqual(media.probe(src).audio_codec, "aac")
+            self.assertEqual(sound(out, d), sound(src, d))
+
+    def test_a_file_far_from_the_target_size_is_encoded_again(self):
+        sizes, rates = [10, 1000], []
+        def fake(args, cwd=None):
+            rates.append(args[args.index("-b:v") + 1])
+            with open(args[-1], "wb") as fh:
+                fh.write(b"x" * sizes[len(rates) - 1])
+        src = media.Probe(1080, 1080, 1.0, 1.0, 1.0, 25.0, 1000, "aac")
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(media, "probe", return_value=src), mock.patch.object(media, "run_ffmpeg", fake):
+            media.encode("in.mp4", os.path.join(d, "o.mp4"), d)
+        self.assertEqual(len(rates), 2)
+        self.assertGreater(int(rates[1][:-1]), int(rates[0][:-1]))
 
     def test_wide_video_is_centre_cropped_only_when_the_show_says_so(self):
         with tempfile.TemporaryDirectory() as d:

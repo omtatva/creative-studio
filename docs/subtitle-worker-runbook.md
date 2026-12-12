@@ -28,7 +28,7 @@ No Owner, Editor, Storage Admin or key file. APIs to enable: Google Drive API, G
 2. **Service account**: `gcloud iam service-accounts create feedo-subtitle-worker --display-name="Feedo subtitle worker"`; then
    `gcloud iam service-accounts add-iam-policy-binding feedo-subtitle-worker@creative-studio-176c0.iam.gserviceaccount.com --member=serviceAccount:feedo-subtitle-worker@creative-studio-176c0.iam.gserviceaccount.com --role=roles/iam.serviceAccountTokenCreator`
 3. **Image** (about 3.5 GB with both speech models): build `workers/subtitle-worker` and push `asia-south1-docker.pkg.dev/creative-studio-176c0/feedo/subtitle-worker:v1` (pin by digest, as the video processor).
-4. **Job**: `gcloud run jobs create feedo-subtitle-worker --image=<digest> --region=asia-south1 --service-account=feedo-subtitle-worker@creative-studio-176c0.iam.gserviceaccount.com --cpu=4 --memory=8Gi --task-timeout=3600 --max-retries=0 --tasks=1 --parallelism=20 --set-env-vars=FEEDO_BASE_URL=https://otdfeedo.omtatvadigitals.com,SUBTITLE_WORKER_AUDIENCE=https://otdfeedo.omtatvadigitals.com/api/internal/subtitle-jobs,SUBTITLE_SA_EMAIL=feedo-subtitle-worker@creative-studio-176c0.iam.gserviceaccount.com`.
+4. **Job**: `gcloud run jobs create feedo-subtitle-worker --image=<digest> --region=asia-south1 --service-account=feedo-subtitle-worker@creative-studio-176c0.iam.gserviceaccount.com --cpu=4 --memory=8Gi --task-timeout=86400 --max-retries=0 --tasks=1 --parallelism=20 --set-env-vars=FEEDO_BASE_URL=https://otdfeedo.omtatvadigitals.com,SUBTITLE_WORKER_AUDIENCE=https://otdfeedo.omtatvadigitals.com/api/internal/subtitle-jobs,SUBTITLE_SA_EMAIL=feedo-subtitle-worker@creative-studio-176c0.iam.gserviceaccount.com`.
    Check the region's Cloud Run CPU quota first: 20 tasks x 4 vCPU = 80 vCPU at once (request a raise if it is lower).
 5. **Trigger permission**: create `feedoJobTrigger` (the two permissions above) and bind it to `firebase-app-hosting-compute` on that job only; verify the job's policy has exactly that one binding.
 6. **Feedo variables** in `apphosting.yaml` (RUNTIME): `SUBTITLE_WORKER_JOB=feedo-subtitle-worker`, `SUBTITLE_WORKER_REGION=asia-south1`, `SUBTITLE_WORKER_CALLER=<the SA email>`, `SUBTITLE_WORKER_AUDIENCE=https://otdfeedo.omtatvadigitals.com/api/internal/subtitle-jobs`; commit and push (automatic rollout).
@@ -95,3 +95,8 @@ Rollback: remove the two variables and push; delete the job; remove the binding.
 Cost: to be measured in G7 (L4 is about US$0.67/h for the GPU, roughly US$1/h with CPU and memory). On the 4 GB laptop GPU (RTX 3050) the whole
 worker ran a busy 30 s clip (faces in almost every frame) at 2.9 frames per second (face model only around the faces), about 80 minutes for a
 10-minute episode; a cloud speed test comes before any large range.
+
+## SRT finals encoded like the client's kit (subtitle-worker v5, CPU only)
+x264 medium/high, the kit's bitrate rule (show bitrate, 495 MB cap, re-encode when the size is far off), the source's sound copied.
+Encoding takes about 2.6x longer than v4, so the CPU job's task-timeout goes from 3600 to 86400 (one task handles many episodes).
+The GPU job is unaffected (upscale finals have their own encode).
