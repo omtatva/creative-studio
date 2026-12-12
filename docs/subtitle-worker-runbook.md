@@ -100,3 +100,5 @@ worker ran a busy 30 s clip (faces in almost every frame) at 2.9 frames per seco
 x264 medium/high, the kit's bitrate rule (show bitrate, 495 MB cap, re-encode when the size is far off), the source's sound copied.
 Encoding takes about 2.6x longer than v4, so the CPU job's task-timeout goes from 3600 to 86400 (one task handles many episodes).
 The GPU job is unaffected (upscale finals have their own encode).
+DEPLOYED 2026-12-13: asia-south1-docker.pkg.dev/creative-studio-176c0/feedo/subtitle-worker@sha256:e3732b9fca263d51626e99c0b1a1214c35f42da462f638774d08d87ba84c9092,
+task-timeout 86400; builder grants removed and checked.
