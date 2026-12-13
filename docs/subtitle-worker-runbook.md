@@ -102,3 +102,9 @@ Encoding takes about 2.6x longer than v4, so the CPU job's task-timeout goes fro
 The GPU job is unaffected (upscale finals have their own encode).
 DEPLOYED 2026-12-13: asia-south1-docker.pkg.dev/creative-studio-176c0/feedo/subtitle-worker@sha256:e3732b9fca263d51626e99c0b1a1214c35f42da462f638774d08d87ba84c9092,
 task-timeout 86400; builder grants removed and checked.
+
+## Upscale finals keep the model's detail (upscale-worker v4)
+The blur came from the two x264 encodes (detail kept: intermediate 0.84, final 0.77 of the model's output). Now -tune grain on
+both, veryfast final, unsharp 0.25 on the picture before subtitles (measured 1.30 on a 6 s clip, same size).
+DEPLOYED 2026-12-13: asia-southeast1-docker.pkg.dev/creative-studio-176c0/feedo/upscale-worker@sha256:ef8598a608ab8c33a5e191355ce7fc898204e0800b73b8019259ee02836f51aa
+(builder grants removed and checked).
