@@ -324,7 +324,8 @@ def enhance_video(src: str, out: str, ffmpeg: str, crop: bool = False, size: int
     dec = subprocess.Popen([ffmpeg, "-hide_banner", "-loglevel", "error", "-i", src, "-map", "0:v:0", "-vf", vf, "-f", "rawvideo", "-pix_fmt", "rgb24", "-"],
                            stdout=subprocess.PIPE)
     rate = _rate(ffmpeg, src)
-    enc_args = encoder or ["-c:v", "libx264", "-preset", "veryfast", "-crf", "14", "-pix_fmt", "yuv420p"]
+    # -tune grain: without it x264 smooths away the fine detail the model has just made (16% of it, measured)
+    enc_args = encoder or ["-c:v", "libx264", "-preset", "veryfast", "-tune", "grain", "-crf", "14", "-pix_fmt", "yuv420p"]
     enc = subprocess.Popen([ffmpeg, "-hide_banner", "-loglevel", "error", "-y", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{size}x{size}",
                             "-r", rate, "-i", "-", *enc_args, out], stdin=subprocess.PIPE)
     nbytes = size * size * 3

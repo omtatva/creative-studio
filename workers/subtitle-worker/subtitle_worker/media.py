@@ -120,6 +120,7 @@ def frame_at(video: str, seconds: float, out_png: str, size: int = 1080, crop: b
 FINAL_TARGET = 480e6
 FINAL_LIMIT = 500e6
 AUDIO_KBPS = 192
+SHARPEN = "unsharp=5:5:0.25:5:5:0"  # mild; applied to the picture only, before any subtitles
 
 
 def target_kbps(seconds: float, target: float = FINAL_TARGET, audio_kbps: int = AUDIO_KBPS) -> int:
@@ -133,10 +134,10 @@ def encode_final(picture: str, audio_src: str, out: str, workdir: str, kbps: int
     if overlay:
         lst, y = overlay
         args += ["-f", "concat", "-safe", "0", "-i", os.path.basename(lst),
-                 "-filter_complex", f"[2:v]format=rgba[s];[0:v][s]overlay=0:{y}:eof_action=pass:format=auto,format=yuv420p[v]", "-map", "[v]"]
+                 "-filter_complex", f"[0:v]{SHARPEN}[p];[2:v]format=rgba[s];[p][s]overlay=0:{y}:eof_action=pass:format=auto,format=yuv420p[v]", "-map", "[v]"]
     else:
-        args += ["-map", "0:v:0", "-vf", "format=yuv420p"]
-    args += ["-map", "1:a:0?", "-c:v", "libx264", "-preset", "faster", "-b:v", f"{kbps}k", "-maxrate", f"{int(kbps * 1.3)}k", "-bufsize", f"{kbps * 2}k",
+        args += ["-map", "0:v:0", "-vf", SHARPEN + ",format=yuv420p"]
+    args += ["-map", "1:a:0?", "-c:v", "libx264", "-preset", "veryfast", "-tune", "grain", "-b:v", f"{kbps}k", "-maxrate", f"{int(kbps * 1.3)}k", "-bufsize", f"{kbps * 2}k",
              "-threads", str(threads), "-c:a", "aac", "-b:a", f"{AUDIO_KBPS}k", "-shortest", "-movflags", "+faststart", os.path.abspath(out)]
     run_ffmpeg(args, cwd=workdir)
 
