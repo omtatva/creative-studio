@@ -6,6 +6,7 @@ import { Card } from "@/components/ui/Card";
 import { Badge } from "@/components/ui/Badge";
 import { cn } from "@/lib/utils/cn";
 import { timeAgo } from "@/lib/utils/date";
+import { formatEpisodeList } from "@/lib/utils/episodeList";
 import { getSubtitleProof } from "@/services/subtitleService";
 import { SUBTITLE_MODE_LABEL, SUBTITLE_STYLES, isUpscaleMode, type SubtitleEpisode, type SubtitleEpisodeStatus, type SubtitleGrade, type SubtitleJob, type SubtitleJobStatus, type SubtitleOutput } from "@/types/subtitle.types";
 
@@ -46,7 +47,7 @@ export function JobCard({ job, episodes, isOpen, onToggle, onCancel }: { job: Su
   const c = job.counts;
   const total = Math.max(1, c.total);
   const pct = (n: number) => `${(n / total) * 100}%`;
-  const range = job.episodes ? `${job.episodes.length} episodes` : `EP ${job.episodeFrom}–${job.episodeTo}`;
+  const range = job.episodes ? (job.episodes.length === 1 ? `EP ${job.episodes[0]}` : `${job.episodes.length} episodes: ${formatEpisodeList(job.episodes)}`) : `EP ${job.episodeFrom}–${job.episodeTo}`;
   const modeLabel = SUBTITLE_MODE_LABEL[job.mode] ?? job.mode;
   const look = SUBTITLE_STYLES.find((s) => s.key === job.style)?.name ?? job.style;
   const live = job.status === "queued" || job.status === "running";

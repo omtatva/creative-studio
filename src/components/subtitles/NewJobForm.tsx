@@ -7,6 +7,7 @@ import { Button } from "@/components/ui/Button";
 import { Input } from "@/components/ui/Input";
 import { ToggleSwitch } from "@/components/ui/ToggleSwitch";
 import { cn } from "@/lib/utils/cn";
+import { formatEpisodeList, parseEpisodeList } from "@/lib/utils/episodeList";
 import { SUBTITLE_MODES, SUBTITLE_STYLES, UPSCALE_DEFAULTS, isUpscaleMode, type SubtitleMode, type SubtitlePreview, type SubtitleShow, type SubtitleStyle } from "@/types/subtitle.types";
 import { createSubtitlePreview, getSubtitlePreview, type NewSubtitleJob } from "@/services/subtitleService";
 
@@ -48,6 +49,8 @@ export function NewJobForm({ workspaceId, shows, onCreate, isCreating, workerCon
   const [folderUrl, setFolderUrl] = useState("");
   const [from, setFrom] = useState("");
   const [to, setTo] = useState("");
+  const [pick, setPick] = useState(false);   // false: first..last episode; true: a typed list like "3, 7, 12-14"
+  const [list, setList] = useState("");
   const [mode, setMode] = useState<SubtitleMode>("show");
   const [style, setStyle] = useState<SubtitleStyle>("yellow");
   const [finalDir, setFinalDir] = useState(DEFAULTS.finalDir);
@@ -107,19 +110,24 @@ export function NewJobForm({ workspaceId, shows, onCreate, isCreating, workerCon
     return () => clearInterval(id);
   }, [preview]);
 
-  const range = (): [number, number] | null => {
+  const picked = pick ? parseEpisodeList(list) : null;
+  const listError = picked && !picked.ok && list.trim() !== "" ? picked.error : null;
+  const listNote = listError ?? (picked?.ok ? `${picked.episodes.length} episode${picked.episodes.length === 1 ? "" : "s"}: ${formatEpisodeList(picked.episodes)}` : "Only the ones you type: 3, 7, 12-14");
+  /** Which episodes were asked for: a range, or a list (the first listed episode stands in for the range of a preview). */
+  const chosen = (): { episodeFrom: number; episodeTo: number; episodes?: number[] } | null => {
+    if (picked) return picked.ok ? { episodeFrom: picked.episodes[0]!, episodeTo: picked.episodes[0]!, episodes: picked.episodes } : null;
     const a = Number(from), b = Number(to);
-    return from && to && Number.isInteger(a) && Number.isInteger(b) ? [a, b] : null;
+    return from && to && Number.isInteger(a) && Number.isInteger(b) ? { episodeFrom: a, episodeTo: b } : null;
   };
 
   async function makePreview() {
-    const r = range();
+    const r = chosen();
     if (!workspaceId) return setPreviewError("Choose a workspace first.");
     if (!showName.trim() || !sheetUrl.trim() || !folderUrl.trim() || !r) return setPreviewError("Fill in the show, the episodes and both links first.");
     setPreviewError(null);
     try {
       const res = await createSubtitlePreview({
-        workspaceId, showName, sheetUrl, folderUrl, episodeFrom: r[0], episodeTo: r[1], finalDir, nameFormat, kbps: Number(kbps), crop16x9,
+        workspaceId, showName, sheetUrl, folderUrl, episodeFrom: r.episodeFrom, episodeTo: r.episodeTo, finalDir, nameFormat, kbps: Number(kbps), crop16x9,
         ...(upscale ? { upscale: true, upscaleDir, upscaleSrtDir, upscaleNameFormat } : {}),
       });
       setPreview(res.preview);
@@ -130,13 +138,13 @@ export function NewJobForm({ workspaceId, shows, onCreate, isCreating, workerCon
 
   async function submit(e: React.FormEvent) {
     e.preventDefault();
-    const r = range();
-    if (!r) return setError("Enter the first and last episode number.");
+    const r = chosen();
+    if (!r) return setError(picked && !picked.ok ? picked.error : "Enter the first and last episode number.");
     if (mode === "show" && !exampleName(nameFormat)) return setError("The file name needs exactly one {ep} (or {ep:02d}), for example: EP {ep}.");
     if (upscale && !exampleName(upscaleNameFormat)) return setError("The file name needs exactly one {ep} (or {ep:02d}), for example: Ep_{ep}.");
     if (mode === "upscale_show" && keyOf(upscaleDir) === keyOf(upscaleSrtDir)) return setError("The two folders must be different: both videos have the same file name.");
     setError(null);
-    const base = { showName, sheetUrl, folderUrl, mode, style, episodeFrom: r[0], episodeTo: r[1], parallel: upscale ? MAX_UPSCALE_PARALLEL : parallel, alsoSrt, redo };
+    const base = { showName, sheetUrl, folderUrl, mode, style, ...(r.episodes ? { episodes: r.episodes } : { episodeFrom: r.episodeFrom, episodeTo: r.episodeTo }), parallel: upscale ? MAX_UPSCALE_PARALLEL : parallel, alsoSrt, redo };
     const err = await onCreate(
       mode === "show" ? { ...base, finalDir, nameFormat, kbps: Number(kbps), crop16x9, saveStyle }
         : upscale ? { ...base, alsoSrt: mode === "upscale_show", upscaleDir, upscaleSrtDir, upscaleNameFormat, crop16x9, saveStyle }
@@ -177,15 +185,30 @@ export function NewJobForm({ workspaceId, shows, onCreate, isCreating, workerCon
             <Input id="sub-show" list="sub-shows" value={showName} onChange={(e) => { setShowName(e.target.value); filledFor.current = null; }} placeholder="Heir in Hiding" required />
             <datalist id="sub-shows">{shows.map((s) => <option key={s.id} value={s.name} />)}</datalist>
           </div>
-          <div className="grid grid-cols-2 gap-3">
-            <div>
-              <label className={label} htmlFor="sub-from">First episode</label>
-              <Input id="sub-from" inputMode="numeric" value={from} onChange={(e) => setFrom(e.target.value.replace(/\D/g, ""))} placeholder="121" required />
-            </div>
-            <div>
-              <label className={label} htmlFor="sub-to">Last episode</label>
-              <Input id="sub-to" inputMode="numeric" value={to} onChange={(e) => setTo(e.target.value.replace(/\D/g, ""))} placeholder="160" required />
-            </div>
+          <div>
+            {pick ? (
+              <div>
+                <label className={label} htmlFor="sub-list">Episodes</label>
+                <Input id="sub-list" value={list} onChange={(e) => setList(e.target.value.replace(/[^0-9,;\s\-\u2013\u2014toTO]/g, ""))} placeholder="3, 7, 12-14" aria-invalid={listError !== null} required />
+              </div>
+            ) : (
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className={label} htmlFor="sub-from">First episode</label>
+                  <Input id="sub-from" inputMode="numeric" value={from} onChange={(e) => setFrom(e.target.value.replace(/\D/g, ""))} placeholder="121" required />
+                </div>
+                <div>
+                  <label className={label} htmlFor="sub-to">Last episode</label>
+                  <Input id="sub-to" inputMode="numeric" value={to} onChange={(e) => setTo(e.target.value.replace(/\D/g, ""))} placeholder="160" required />
+                </div>
+              </div>
+            )}
+            <p className={cn("mt-1 text-[11px]", listError ? "text-error" : "text-foreground-muted")}>
+              {pick ? <>{listNote}{" · "}</> : null}
+              <button type="button" onClick={() => setPick((v) => !v)} className="font-medium text-primary hover:underline">
+                {pick ? "Use first to last instead" : "Pick specific episodes instead"}
+              </button>
+            </p>
           </div>
         </div>
 

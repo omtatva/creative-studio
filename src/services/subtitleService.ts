@@ -18,8 +18,10 @@ export interface NewSubtitleJob {
   folderUrl: string;
   mode: SubtitleMode;
   style: SubtitleStyle;
-  episodeFrom: number;
-  episodeTo: number;
+  /** A range, or (episodes) a list of episode numbers: send one of the two. */
+  episodeFrom?: number;
+  episodeTo?: number;
+  episodes?: number[];
   parallel: number;
   alsoSrt: boolean;
   redo: boolean;
