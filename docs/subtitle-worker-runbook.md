@@ -117,3 +117,11 @@ DEPLOYED 2026-12-18:
 asia-south1-docker.pkg.dev/creative-studio-176c0/feedo/subtitle-worker@sha256:353d16c7a6e2a775e652b153a1aed7f31513fdc3a5940e0567139ea977cd9797
 asia-southeast1-docker.pkg.dev/creative-studio-176c0/feedo/upscale-worker@sha256:f6e7576ad11ae1c80a7ac7c997a6ae55a23ca01106ef3bb102819eaa3ca7ed1f
 (builder grants removed and checked).
+
+## Another Drive folder replaces the finals folder (subtitle-worker v7, upscale-worker v6)
+The video and .srt go only to <Shows folder>/<project>/<folder>, the clean upscaled video to <project>/Upscaled; nothing is
+written into the show folder. On by default once a workspace has used it.
+DEPLOYED 2026-12-18:
+asia-south1-docker.pkg.dev/creative-studio-176c0/feedo/subtitle-worker@sha256:635b2baba721597763bd316b3f8bf5ae8e7c13860f96187d77e29b0c2bd1bc9a
+asia-southeast1-docker.pkg.dev/creative-studio-176c0/feedo/upscale-worker@sha256:a7e2cbc5e0a2d9f8e6e50b82d4f2f7da7248a2de61a851f344bd325d8b0c176f
+(builder grants removed and checked).
