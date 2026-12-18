@@ -176,6 +176,7 @@ export function validateJobInput(body: Record<string, unknown>): { ok: true; val
     const v = validateSaveTo(body, showName);
     if (!v.ok) return v;
     saveTo = v.value;
+    if (saveTo && up && mode === "upscale_show" && saveTo.dir.toLowerCase() === up.upscaleDir.toLowerCase()) return { ok: false, error: "The new folder's name must differ from the upscaled folder's: both videos have the same file name." };
   }
   const common = { showName, sheetId, folderId, mode, style, episodeFrom, episodeTo, episodes, parallel, redo: body.redo === true, saveTo };
   if (up) {

@@ -53,7 +53,7 @@ export function JobCard({ job, episodes, isOpen, onToggle, onCancel }: { job: Su
   const live = job.status === "queued" || job.status === "running";
   const badge = JOB_BADGE[job.status];
   const up = isUpscaleMode(job.mode);
-  const into = job.saveTo ? ` · into ${job.mode === "upscale_show" ? `${job.upscaleDir ?? "Upscaled"} and ` : ""}${job.saveTo.project}/${job.saveTo.dir}` : job.mode === "show" && job.finalDir ? ` · into ${job.finalDir}` : job.mode === "upscale_show" ? ` · into ${job.upscaleDir ?? "Upscaled"} and ${job.finalDir}` : job.mode === "upscale" && job.finalDir ? ` · into ${job.finalDir}` : "";
+  const into = job.saveTo ? ` · into ${job.mode === "upscale_show" ? `${job.saveTo.project}/${job.upscaleDir ?? "Upscaled"} and ` : ""}${job.saveTo.project}/${job.saveTo.dir}` : job.mode === "show" && job.finalDir ? ` · into ${job.finalDir}` : job.mode === "upscale_show" ? ` · into ${job.upscaleDir ?? "Upscaled"} and ${job.finalDir}` : job.mode === "upscale" && job.finalDir ? ` · into ${job.finalDir}` : "";
   const [proof, setProof] = useState<{ name: string; image: string | null; error?: string } | null>(null);
   const openProof = async (e: SubtitleEpisode) => {
     setProof({ name: e.name, image: null });

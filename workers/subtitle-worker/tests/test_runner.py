@@ -297,6 +297,28 @@ class SaveTo(unittest.TestCase):
         idx = runner.build_index(st, cfg)
         self.assertEqual(ep.pick_video(idx.videos, 1).id, "v1")
         self.assertNotIn("f2", [v.id for v in idx.videos])  # the old finals folder is still not a source
+    def test_upscale_writes_nothing_into_the_show_folder(self):
+        class Upscaled(FakePipeline):
+            def run(self, video, script, mode, out_dir, name, **kw):
+                files = []
+                for sub, fname in (("clean", f"{name}.mp4"), ("srt", f"{name}.mp4"), ("srt", f"{name}.srt")):
+                    os.makedirs(os.path.join(out_dir, sub), exist_ok=True)
+                    files.append(os.path.join(out_dir, sub, fname))
+                    with open(files[-1], "wb") as fh:
+                        fh.write(b"v" * 64)
+                return {"name": name, "mode": mode, "status": "ok", "reasons": [], "source": {"seconds": 528.0},
+                        "files": files, "targets": [(files[0], "upscaled"), (files[1], "final"), (files[2], "final")]}
+
+        st, cfg = self.world()
+        cfg.update(mode="upscale_show", upscaleDir="Upscaled")
+        before = self.made(st, "ROOT")
+        f, errors = self.run_job(st, cfg, Upscaled())
+        self.assertEqual(errors, [])
+        project = self.made(st, "proj")
+        self.assertEqual(sorted(self.made(st, project["SRT"])), ["EP 1.mp4", "EP 1.srt"])
+        self.assertEqual(sorted(self.made(st, project["Upscaled"])), ["EP 1.mp4"])
+        self.assertEqual(self.made(st, "ROOT"), before)
+        self.assertEqual(sorted(self.made(st, "fin")), ["EP 2.mp4"])
 
 
 class Runner(unittest.TestCase):

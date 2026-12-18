@@ -61,7 +61,7 @@ export function NewJobForm({ workspaceId, shows, onCreate, isCreating, workerCon
   const [upscaleSrtDir, setUpscaleSrtDir] = useState(UPSCALE_DEFAULTS.upscaleSrtDir);
   const [upscaleNameFormat, setUpscaleNameFormat] = useState(UPSCALE_DEFAULTS.upscaleNameFormat);
   const [saveStyle, setSaveStyle] = useState(true);
-  const [saveElsewhere, setSaveElsewhere] = useState(false);
+  const [saveChoice, setSaveElsewhere] = useState<boolean | null>(null);   // null: not touched, the default below applies
   const [saveUrl, setSaveUrl] = useState("");
   const [saveProject, setSaveProject] = useState("");
   const [saveDir, setSaveDir] = useState("SRT");
@@ -87,7 +87,7 @@ export function NewJobForm({ workspaceId, shows, onCreate, isCreating, workerCon
     if (saved.upscaleSrtDir) setUpscaleSrtDir(saved.upscaleSrtDir);
     if (saved.upscaleNameFormat) setUpscaleNameFormat(saved.upscaleNameFormat);
     if (saved.style) setStyle(saved.style);
-    setSaveElsewhere(!!saved.saveTo);
+    setSaveElsewhere(null);
     setSaveProject(saved.saveTo?.project ?? "");
     if (saved.saveTo) {
       setSaveUrl(`https://drive.google.com/drive/folders/${saved.saveTo.folderId}`);
@@ -97,15 +97,15 @@ export function NewJobForm({ workspaceId, shows, onCreate, isCreating, workerCon
     if (saved.folderId) setFolderUrl((cur) => cur || `https://drive.google.com/drive/folders/${saved.folderId}`);
   }, [saved]);
 
-  // The destination folder (Studio "Shows") is the same for every show, so the last one used is offered when the copy is switched on.
+  // The destination folder (Studio "Shows") is the same for every show. Once the workspace has used it, it is on by default, except
+  // for a show that was last run with it off.
   const lastSaveTo = shows.filter((s) => s.saveTo).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))[0]?.saveTo;
-  const toggleSaveElsewhere = (on: boolean) => {
-    setSaveElsewhere(on);
-    if (on && !saveUrl && lastSaveTo) {
-      setSaveUrl(`https://drive.google.com/drive/folders/${lastSaveTo.folderId}`);
-      setSaveDir(lastSaveTo.dir);
-    }
-  };
+  const saveElsewhere = saveChoice ?? (saved?.saveTo !== null && !!(saved?.saveTo ?? lastSaveTo));
+  useEffect(() => {
+    if (!saveElsewhere || saveUrl || !lastSaveTo) return;
+    setSaveUrl(`https://drive.google.com/drive/folders/${lastSaveTo.folderId}`);
+    setSaveDir(lastSaveTo.dir);
+  }, [saveElsewhere, saveUrl, lastSaveTo]);
 
   const upscale = isUpscaleMode(mode);
   const maxParallel = upscale ? MAX_UPSCALE_PARALLEL : MAX_PARALLEL;
@@ -289,7 +289,7 @@ export function NewJobForm({ workspaceId, shows, onCreate, isCreating, workerCon
                 </p>
               </div>
             </div>
-            <p className="mt-1 text-[11px] text-foreground-muted">Folders are inside the show folder.{saveElsewhere && mode === "upscale_show" ? " The Upscaled + SRT folder is not used: those files go to the other Drive folder below." : ""}</p>
+            <p className="mt-1 text-[11px] text-foreground-muted">{saveElsewhere && mode === "upscale_show" ? "The Upscaled folder is made inside the project folder of the other Drive folder below; Upscaled + SRT is not used." : "Folders are inside the show folder."}</p>
             <div className="mt-3 flex flex-wrap gap-x-5 gap-y-1 text-xs text-foreground-muted">
               <span className="inline-flex items-center gap-1"><Sparkles className="h-3.5 w-3.5" /> AI enhance: Vmake-like, the same for every episode</span>
               <span className="inline-flex items-center gap-1"><FileVideo className="h-3.5 w-3.5" /> 1080x1080, about 480 MB (under 500 MB)</span>
@@ -311,7 +311,7 @@ export function NewJobForm({ workspaceId, shows, onCreate, isCreating, workerCon
 
         {(mode === "show" || mode === "upscale_show") && (
           <div className="rounded-theme bg-surface-muted p-3">
-            <ToggleSwitch checked={saveElsewhere} onChange={toggleSaveElsewhere} label="Save the finished files in another Drive folder instead" description="Only there, not in the finals folder. For example the Studio drive: Shows / project / your folder." />
+            <ToggleSwitch checked={saveElsewhere} onChange={setSaveElsewhere} label="Save the finished files in another Drive folder instead" description="Everything goes only there, not into the show folder. For example the Studio drive: Shows / project / your folder." />
             {saveElsewhere && (
               <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2">
                 <div className="sm:col-span-2">

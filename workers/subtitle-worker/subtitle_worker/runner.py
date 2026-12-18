@@ -111,6 +111,11 @@ def build_index(store: Store, cfg: dict, final_dir_name: str = ep.DEFAULT_FINAL_
         idx.final_dir_id = made.id if made else None
         if made:  # if the show folder is that project folder, the finals must not be taken for source videos
             skip.add(made.id)
+        # the clean upscaled video goes into the project folder too, so nothing is written into the show folder
+        clean = ep.find_final_dir(store, idx.save_project_id, ud_name) if ud_name else None
+        idx.upscale_dir_id = clean.id if clean else None
+        if clean:
+            skip.add(clean.id)
     for name in {ep.DEFAULT_FINAL_DIR, *[n for n in cfg.get("skipDirs") or [] if isinstance(n, str) and n.strip()]}:
         d = ep.find_final_dir(store, idx.root_id, name)
         if d:
@@ -216,7 +221,7 @@ def process_episode(store: Store, cfg: dict, idx: Index, claim: dict, name_patte
         def folder(where: str) -> str:
             if where not in folders:
                 if where == "upscaled":
-                    fid = idx.upscale_dir_id or store.ensure_folder(idx.root_id, upscale_dir(cfg) or DEFAULT_UPSCALE_DIR)
+                    fid = idx.upscale_dir_id or store.ensure_folder(idx.save_project_id or idx.root_id, upscale_dir(cfg) or DEFAULT_UPSCALE_DIR)
                 else:
                     fid = idx.final_dir_id or (store.ensure_folder(idx.save_project_id, cfg["saveTo"]["dir"]) if idx.save_project_id else store.ensure_folder(idx.root_id, final_dir_name))
                 folders[where] = fid
@@ -236,7 +241,8 @@ def process_episode(store: Store, cfg: dict, idx: Index, claim: dict, name_patte
             up = store.upload(final_id, path, fname, MIME[kind], replace_id=old.id if old is not None else None)
             report["outputs"].append({"kind": kind, "name": fname, "driveFileId": up.id, "bytes": up.size, "folder": where})
         if idx.save_project_id:
-            report["reasons"].append(f"Saved in {saved_in(cfg)}.")
+            also = f" (the upscaled video without subtitles in {cfg['saveTo']['project']}/{upscale_dir(cfg)})" if upscale_dir(cfg) else ""
+            report["reasons"].append(f"Saved in {saved_in(cfg)}{also}.")
         return report
 
 
@@ -298,6 +304,8 @@ def run_task(store: Store, feedo, job_id: str, task_index: int, worker_id: str, 
         idx = build_index(store, cfg, final_dir_name)
         if task_index == 0 and idx.save_project_id:
             idx.final_dir_id = store.ensure_folder(idx.save_project_id, cfg["saveTo"]["dir"])  # made once, up front: also shows that the worker may write there
+            if upscale_dir(cfg):  # up front too: several GPU tasks finishing together must not each make one
+                idx.upscale_dir_id = store.ensure_folder(idx.save_project_id, upscale_dir(cfg))
     except Exception as e:  # noqa: BLE001 - the job could not start: say why on the job, then stop this task
         if task_index == 0:
             try:
