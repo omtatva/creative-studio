@@ -74,6 +74,7 @@ export function NewJobForm({ workspaceId, shows, onCreate, isCreating, workerCon
   const [preview, setPreview] = useState<SubtitlePreview | null>(null);
   const [previewError, setPreviewError] = useState<string | null>(null);
   const filledFor = useRef<string | null>(null);
+  const filledUpload = useRef("");   // the upload link a saved show put in the form, so it never stays behind for another show
 
   const saved = shows.find((s) => keyOf(s.name) === keyOf(showName)) ?? null;
 
@@ -90,13 +91,15 @@ export function NewJobForm({ workspaceId, shows, onCreate, isCreating, workerCon
     if (saved.upscaleNameFormat) setUpscaleNameFormat(saved.upscaleNameFormat);
     if (saved.style) setStyle(saved.style);
     // only an upload link of this form (no project folder level) is brought back: an older one points a level higher
-    if (saved.saveTo && !saved.saveTo.project) {
-      const { folderId, dir } = saved.saveTo;
-      setSaveUrl((cur) => cur || folderLink(folderId));
-      if (saved.upscaleSrtDir !== dir) setFinalDir(dir);
-    }
-    if (saved.sheetId) setSheetUrl((cur) => cur || `https://docs.google.com/spreadsheets/d/${saved.sheetId}/edit`);
-    if (saved.folderId) setFolderUrl((cur) => cur || `https://drive.google.com/drive/folders/${saved.folderId}`);
+    const to = saved.saveTo && !saved.saveTo.project ? saved.saveTo : null;
+    const link = to ? folderLink(to.folderId) : "";
+    const before = filledUpload.current;
+    filledUpload.current = link;
+    setSaveUrl((cur) => link || (cur === before ? "" : cur));
+    if (to && saved.upscaleSrtDir !== to.dir) setFinalDir(to.dir);
+    // the chosen show's own links replace whatever was there
+    if (saved.sheetId) setSheetUrl(`https://docs.google.com/spreadsheets/d/${saved.sheetId}/edit`);
+    if (saved.folderId) setFolderUrl(folderLink(saved.folderId));
   }, [saved]);
 
   useEffect(() => {
