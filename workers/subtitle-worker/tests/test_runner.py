@@ -637,7 +637,7 @@ class PersonsDrive(unittest.TestCase):
                 return False
 
         idx = runner.Index(root_id="show")
-        with self.assertRaisesRegex(RuntimeError, "cannot put files into the show folder"):
+        with self.assertRaisesRegex(RuntimeError, "cannot save into the show folder"):
             runner.check_can_write(ReadOnly(), {"mode": "show"}, idx)
         idx.save_project_id = "project"
         runner.check_can_write(ReadOnly(), {"mode": "show", "saveTo": {}}, idx)
