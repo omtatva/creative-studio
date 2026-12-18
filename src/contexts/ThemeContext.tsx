@@ -16,7 +16,7 @@ import { getWorkspaceSettings, updateWorkspaceSettings } from "@/services/settin
  * real review content rather than marketing) gets the internal
  * application theme by default — see applyThemeToDocument below.
  */
-const PUBLIC_ROUTE_PREFIXES = ["/pricing", "/login", "/signup", "/forgot-password", "/invite", "/workspace/create"];
+const PUBLIC_ROUTE_PREFIXES = ["/pricing", "/login", "/signup", "/forgot-password", "/invite", "/workspace/create", "/privacy-policy"];
 
 function isPublicRoute(pathname: string | null): boolean {
   if (!pathname) return false;
