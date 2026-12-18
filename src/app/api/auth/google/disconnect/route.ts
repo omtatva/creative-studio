@@ -24,7 +24,9 @@ export async function POST(request: NextRequest) {
   }
 
   try {
-    await revokeGoogleToken(uid);
+    // Revoking ends every permission of that Google account for this app, so a Drive connection on the same account keeps its grant.
+    const [gmail, drive] = await Promise.all([adminDb().collection("gmail_connections").doc(uid).get(), adminDb().collection("drive_connections").doc(uid).get()]);
+    if (!(drive.exists && drive.data()?.email === gmail.data()?.gmailEmail)) await revokeGoogleToken(uid);
   } catch (err) {
     console.error("[auth/google/disconnect] revoke failed (doc will still be deleted):", uid, err instanceof Error ? err.message : err);
   }

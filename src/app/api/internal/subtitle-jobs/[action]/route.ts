@@ -1,15 +1,17 @@
 import { NextRequest, NextResponse } from "next/server";
 import { verifySubtitleWorkerCaller } from "@/lib/server/processorAuth";
+import { driveAccessToken } from "@/lib/server/driveConnection";
+import { managerOf } from "@/lib/server/subtitleAccess";
 import {
   CLAIM_ID_RE, EPISODE_ID_RE, JOB_ID_RE, PREVIEW_ID_RE, claimEpisode, completeEpisode, db, failEpisode, finishPreview, heartbeat, jobError, previewConfig, reconcile,
-  registerEpisodes, workerConfig,
+  registerEpisodes, workerConfig, driveSubject,
 } from "@/lib/server/subtitleJobs";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
 /**
- * POST /api/internal/subtitle-jobs/{config|register|claim|heartbeat|complete|fail|job-error|preview-config|preview-done} — called ONLY by the
+ * POST /api/internal/subtitle-jobs/{config|register|claim|heartbeat|complete|fail|job-error|preview-config|preview-done|user-token} — called ONLY by the
  * subtitle worker (Cloud Run Job).
  * Authenticated by a Google-signed ID token for the worker's own service account (see lib/server/processorAuth.ts); disabled (404) unless
  * SUBTITLE_WORKER_CALLER and SUBTITLE_WORKER_AUDIENCE are configured. The worker names a job and the episode/claim it was given; everything it
@@ -26,6 +28,16 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
     return NextResponse.json({ error: "Invalid body." }, { status: 400 });
   }
   const no = { headers: { "Cache-Control": "no-store" } };
+
+  // A short-lived read-only token for the Drive of the person who started this job or preview, if they connected it and may still use subtitles.
+  if (action === "user-token") {
+    const previewId = typeof body.previewId === "string" && PREVIEW_ID_RE.test(body.previewId) ? body.previewId : undefined;
+    const jobId = typeof body.jobId === "string" && JOB_ID_RE.test(body.jobId) ? body.jobId : undefined;
+    if (!previewId && !jobId) return NextResponse.json({ error: "Invalid jobId." }, { status: 400 });
+    const who = await driveSubject(db(), previewId ? { previewId } : { jobId });
+    const token = who && (await managerOf(who.uid, who.workspaceId)).ok ? await driveAccessToken(who.uid) : null;
+    return NextResponse.json(token ?? { accessToken: null }, no);
+  }
 
   if (action === "preview-config" || action === "preview-done") {
     const previewId = typeof body.previewId === "string" && PREVIEW_ID_RE.test(body.previewId) ? body.previewId : null;

@@ -7,7 +7,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 from subtitle_worker import episodes as ep
 from subtitle_worker import runner, sheet
-from subtitle_worker.google import GoogleError, GoogleStore, _item
+from subtitle_worker.google import GoogleError, GoogleStore, _item, person_token
 from subtitle_worker.store import DriveItem
 
 FOLDER = "application/vnd.google-apps.folder"
@@ -548,6 +548,95 @@ class Runner(unittest.TestCase):
         r = runner.run_preview(st, f, "P1", pipeline=FakePipeline())
         self.assertFalse(r["ok"])
         self.assertIn("No episode in the range has a video", f.preview["error"])
+
+
+class TwoAccounts:
+    """Drive with two accounts: "me" (the person) and "sa" (the worker). `sees` says who can see each id."""
+
+    def __init__(self, sees: dict, children: dict):
+        self.sees, self.children, self.calls = sees, children, []
+
+    def request(self, method, url, headers=None, params=None, **kw):
+        who = headers["Authorization"].split()[1]
+        self.calls.append((method, url.rsplit("/", 1)[-1], who))
+        if method != "GET":
+            return Answer(200, {"id": "made"})
+        if url.endswith("/files"):
+            folder = params["q"].split("'")[1]
+            return Answer(200, {"files": [{"id": i, "name": i} for i in self.children.get(folder, []) if who in self.sees.get(i, ())]})
+        fid = url.split("/files/")[-1].split("/")[0] if "/files/" in url else url.rsplit("/", 1)[-1]
+        if who not in self.sees.get(fid, ()):
+            return Answer(404, {})
+        return Answer(200, {"sheets": [{"properties": {"title": who}}], "capabilities": {"canAddChildren": who == "sa"}})
+
+
+class Answer:
+    def __init__(self, status, body):
+        self.status_code, self.body, self.headers, self.text = status, body, {}, str(body)
+
+    def json(self):
+        return self.body
+
+
+class PersonsDrive(unittest.TestCase):
+    def store(self, sees, children=None, user="me"):
+        session = TwoAccounts(sees, children or {})
+        return GoogleStore(lambda: "sa", session=session, sleep=lambda s: None, user_token=lambda: user), session
+
+    def test_reads_what_only_the_person_can_open(self):
+        store, _ = self.store({"sheet": ("me",), "folder": ("me",), "v1": ("me",)}, {"folder": ["v1"]})
+        self.assertEqual(store.sheet_tabs("sheet"), ["me"])
+        self.assertEqual([i.id for i in store.list_children("folder")], ["v1"])
+
+    def test_still_reads_what_is_shared_only_with_the_worker(self):
+        store, _ = self.store({"sheet": ("sa",), "a": ("sa",), "b": ("me", "sa")}, {"folder": ["a", "b"]})
+        self.assertEqual(store.sheet_tabs("sheet"), ["sa"])
+        self.assertEqual(sorted(i.id for i in store.list_children("folder")), ["a", "b"])
+
+    def test_without_a_connected_drive_only_the_worker_is_used(self):
+        store, session = self.store({"sheet": ("sa",)}, user=None)
+        store.sheet_tabs("sheet")
+        store.list_children("folder")
+        self.assertEqual({c[2] for c in session.calls}, {"sa"})
+
+    def test_writes_and_the_write_check_never_use_the_persons_token(self):
+        store, session = self.store({"f": ("me", "sa"), "mine": ("me",)})
+        self.assertTrue(store.can_add("f"))
+        self.assertFalse(store.can_add("mine"))
+        store.ensure_folder("f", "SRT")
+        self.assertEqual({c[2] for c in session.calls if c[0] != "GET"}, {"sa"})
+        self.assertEqual([c[2] for c in session.calls if c[1] in ("f", "mine")], ["sa", "sa"])
+
+    def test_token_is_asked_for_once_and_again_after_it_expires(self):
+        asked, now = [], [1000.0]
+
+        class Feedo:
+            def user_token(self, ref):
+                asked.append(ref)
+                return {"accessToken": f"t{len(asked)}", "expiresIn": 3600}
+
+        get = person_token(Feedo(), {"jobId": "J"}, clock=lambda: now[0])
+        self.assertEqual((get(), get()), ("t1", "t1"))
+        now[0] += 3600
+        self.assertEqual(get(), "t2")
+
+    def test_a_feedo_that_cannot_answer_means_no_token_not_a_failed_job(self):
+        class Feedo:
+            def user_token(self, ref):
+                raise RuntimeError("Feedo answered 400")
+
+        self.assertIsNone(person_token(Feedo(), {"jobId": "J"})())
+
+    def test_a_show_folder_the_worker_cannot_write_to_stops_the_job_before_any_work(self):
+        class ReadOnly:
+            def can_add(self, folder_id):
+                return False
+
+        idx = runner.Index(root_id="show")
+        with self.assertRaisesRegex(RuntimeError, "cannot put files into the show folder"):
+            runner.check_can_write(ReadOnly(), {"mode": "show"}, idx)
+        idx.save_project_id = "project"
+        runner.check_can_write(ReadOnly(), {"mode": "show", "saveTo": {}}, idx)
 
 
 class FakeResponse:

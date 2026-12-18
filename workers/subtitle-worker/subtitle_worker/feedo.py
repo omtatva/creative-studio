@@ -78,6 +78,10 @@ class FeedoClient:
         """The job could not start (the sheet or folder could not be read): shown on the job in Feedo."""
         return self._post("job-error", {"jobId": job_id, "message": message[:400]})
 
+    def user_token(self, ref: dict) -> dict:
+        """{"accessToken", "expiresIn"} for the Drive of whoever started the job or preview; accessToken is None when they haven't connected it."""
+        return self._post("user-token", ref)
+
     def preview_config(self, preview_id: str) -> dict:
         return self._post("preview-config", {"previewId": preview_id})
 

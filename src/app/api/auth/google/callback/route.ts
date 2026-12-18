@@ -1,7 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
 import { FieldValue } from "firebase-admin/firestore";
 import { adminDb } from "@/lib/server/firebaseAdmin";
-import { verifyOAuthState, InvalidOAuthStateError } from "@/lib/server/oauthState";
+import { readOAuthState, InvalidOAuthStateError } from "@/lib/server/oauthState";
+import { DRIVE_SCOPE, saveDriveConnection } from "@/lib/server/driveConnection";
 import { encryptSecret } from "@/lib/server/secretCrypto";
 
 export const runtime = "nodejs";
@@ -21,6 +22,16 @@ function resultRedirect(status: "connected" | "error", reason?: string) {
   return NextResponse.redirect(url);
 }
 
+/** The same, back to the Subtitles page, for Connect Google Drive. */
+function driveRedirect(status: "connected" | "error", reason?: string) {
+  const url = new URL("/subtitles", appUrl());
+  url.searchParams.set("drive", status);
+  if (reason) url.searchParams.set("reason", reason);
+  const response = NextResponse.redirect(url);
+  response.cookies.set("drive_oauth", "", { path: "/api/auth/google", maxAge: 0 });
+  return response;
+}
+
 /**
  * Step 2 of the Gmail Connect flow — Google redirects the user's
  * browser here after they approve (or deny) the consent screen. Exchanges
@@ -32,23 +43,37 @@ function resultRedirect(status: "connected" | "error", reason?: string) {
 export async function GET(request: NextRequest) {
   const { searchParams } = request.nextUrl;
 
+  // Which page to go back to; the state is verified properly below before anything is stored.
+  let isDrive = false;
+  try {
+    isDrive = readOAuthState(searchParams.get("state")).purpose === "drive";
+  } catch {
+    // handled below
+  }
+  const back = isDrive ? driveRedirect : resultRedirect;
+
   const googleError = searchParams.get("error");
   if (googleError) {
     console.warn("[auth/google/callback] Google returned an error:", googleError);
-    return resultRedirect("error", googleError === "access_denied" ? "denied" : "google_error");
+    return back("error", googleError === "access_denied" ? "denied" : "google_error");
   }
 
   const code = searchParams.get("code");
   if (!code) {
-    return resultRedirect("error", "missing_code");
+    return back("error", "missing_code");
   }
 
   let uid: string;
+  let nonce: string;
   try {
-    uid = verifyOAuthState(searchParams.get("state"));
+    ({ uid, nonce } = readOAuthState(searchParams.get("state")));
   } catch (err) {
     console.error("[auth/google/callback] state verification failed:", err instanceof InvalidOAuthStateError ? err.message : err);
-    return resultRedirect("error", "invalid_state");
+    return back("error", "invalid_state");
+  }
+  if (isDrive && (!nonce || request.cookies.get("drive_oauth")?.value !== nonce)) {
+    console.error("[auth/google/callback] Drive consent did not start in this browser, uid:", uid);
+    return back("error", "different_browser");
   }
 
   const clientId = process.env.GOOGLE_CLIENT_ID;
@@ -56,7 +81,7 @@ export async function GET(request: NextRequest) {
   const redirectUri = process.env.GOOGLE_REDIRECT_URI;
   if (!clientId || !clientSecret || !redirectUri) {
     console.error("[auth/google/callback] GOOGLE_CLIENT_ID/GOOGLE_CLIENT_SECRET/GOOGLE_REDIRECT_URI not configured.");
-    return resultRedirect("error", "server_not_configured");
+    return back("error", "server_not_configured");
   }
 
   let tokenResponse: Response;
@@ -74,7 +99,7 @@ export async function GET(request: NextRequest) {
     });
   } catch (err) {
     console.error("[auth/google/callback] network error exchanging code:", err instanceof Error ? err.message : err);
-    return resultRedirect("error", "token_exchange_failed");
+    return back("error", "token_exchange_failed");
   }
 
   if (!tokenResponse.ok) {
@@ -87,7 +112,7 @@ export async function GET(request: NextRequest) {
       error: body?.error,
       error_description: body?.error_description,
     });
-    return resultRedirect("error", "token_exchange_failed");
+    return back("error", "token_exchange_failed");
   }
 
   const tokenData = await tokenResponse.json();
@@ -96,7 +121,7 @@ export async function GET(request: NextRequest) {
 
   if (!accessToken) {
     console.error("[auth/google/callback] token response missing access_token.");
-    return resultRedirect("error", "token_exchange_failed");
+    return back("error", "token_exchange_failed");
   }
   if (!refreshToken) {
     // Shouldn't happen — the initiate route always sends
@@ -104,7 +129,7 @@ export async function GET(request: NextRequest) {
     // here isn't 100% guaranteed, so fail loudly with a clear,
     // actionable reason rather than silently storing nothing.
     console.error("[auth/google/callback] token response missing refresh_token for uid:", uid);
-    return resultRedirect("error", "no_refresh_token");
+    return back("error", "no_refresh_token");
   }
 
   let userInfoResponse: Response;
@@ -114,7 +139,7 @@ export async function GET(request: NextRequest) {
     });
   } catch (err) {
     console.error("[auth/google/callback] network error fetching userinfo:", err instanceof Error ? err.message : err);
-    return resultRedirect("error", "userinfo_failed");
+    return back("error", "userinfo_failed");
   }
 
   if (!userInfoResponse.ok) {
@@ -129,14 +154,27 @@ export async function GET(request: NextRequest) {
       status: userInfoResponse.status,
       body: body.slice(0, 500),
     });
-    return resultRedirect("error", "userinfo_failed");
+    return back("error", "userinfo_failed");
   }
 
   const userInfo = await userInfoResponse.json();
   const gmailEmail: string | undefined = userInfo.email;
   if (!gmailEmail) {
     console.error("[auth/google/callback] userinfo response missing email.");
-    return resultRedirect("error", "userinfo_failed");
+    return back("error", "userinfo_failed");
+  }
+
+  if (isDrive) {
+    // Google lets a person untick a permission on the consent screen.
+    if (!String(tokenData.scope ?? "").split(" ").includes(DRIVE_SCOPE)) return back("error", "drive_not_allowed");
+    try {
+      await saveDriveConnection(uid, gmailEmail, refreshToken);
+    } catch (err) {
+      console.error("[auth/google/callback] Drive connection not saved for uid:", uid, err instanceof Error ? err.message : err);
+      return back("error", "storage_failed");
+    }
+    console.log("[auth/google/callback] Drive connected", { uid });
+    return back("connected");
   }
 
   const encryptedRefreshToken = encryptSecret(refreshToken);
@@ -156,7 +194,7 @@ export async function GET(request: NextRequest) {
     );
   } catch (err) {
     console.error("[auth/google/callback] Firestore write failed for uid:", uid, err instanceof Error ? err.message : err);
-    return resultRedirect("error", "storage_failed");
+    return back("error", "storage_failed");
   }
 
   console.log("[auth/google/callback] Gmail connected", { uid, gmailEmail });

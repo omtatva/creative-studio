@@ -87,6 +87,16 @@ def save_project(store: Store, cfg: dict) -> str | None:
     return found.id
 
 
+def check_can_write(store: Store, cfg: dict, idx: Index) -> None:
+    """The show folder may be readable only through the person's own Drive: the finals are written by the worker's account, so find out before any work."""
+    can_add = getattr(store, "can_add", None)
+    if can_add is None or idx.save_project_id:
+        return
+    targets = [idx.final_dir_id or idx.root_id] + ([idx.upscale_dir_id or idx.root_id] if upscale_dir(cfg) else [])
+    if not all(can_add(t) for t in dict.fromkeys(targets)):
+        raise RuntimeError(f'Feedo cannot put files into the show folder. Switch on "Save the finished files in another Drive folder instead", or share the show folder with {SA_HINT} (Content manager).')
+
+
 def build_index(store: Store, cfg: dict, final_dir_name: str = ep.DEFAULT_FINAL_DIR) -> Index:
     idx = Index(root_id=cfg["folderId"])
     rows = None
@@ -287,11 +297,11 @@ def explain(e: BaseException) -> str:
     msg = f"{type(e).__name__}: {e}"
     status = getattr(e, "status", None)
     if status in (403, 404) and "spreadsheets" in str(e):
-        return f"The sheet cannot be opened by the worker: share it (Viewer) with {SA_HINT}. ({msg[:160]})"
+        return f"The sheet cannot be opened. Connect your Google Drive on the Subtitles page (with an account that can open it), or share it (Viewer) with {SA_HINT}. ({msg[:100]})"
     if status in (403, 404) and "storage quota" in str(e).lower():
         return f"Drive refused the upload: the show folder must be in a Shared drive where {SA_HINT} is a Content manager. ({msg[:120]})"
     if status in (403, 404):
-        return f"The worker has no access to a file or folder: share the show folder (Content manager in a Shared drive) with {SA_HINT}. ({msg[:160]})"
+        return f"No access to a file or folder. Connect your Google Drive on the Subtitles page (with an account that can open it), or share it with {SA_HINT}. ({msg[:100]})"
     return msg
 
 
@@ -302,6 +312,7 @@ def run_task(store: Store, feedo, job_id: str, task_index: int, worker_id: str, 
     try:
         name_pattern, final_dir_name = show_settings(cfg, name_pattern, final_dir_name)
         idx = build_index(store, cfg, final_dir_name)
+        check_can_write(store, cfg, idx)
         if task_index == 0 and idx.save_project_id:
             idx.final_dir_id = store.ensure_folder(idx.save_project_id, cfg["saveTo"]["dir"])  # made once, up front: also shows that the worker may write there
             if upscale_dir(cfg):  # up front too: several GPU tasks finishing together must not each make one

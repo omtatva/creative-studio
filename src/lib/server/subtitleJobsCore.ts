@@ -452,6 +452,20 @@ export async function outputDirs(db: Firestore, workspaceId: string, folderId: s
   return [...names.values()].slice(0, 40);
 }
 
+/**
+ * Whose Drive the worker may read for this job or preview: only the person who started it (the links are theirs; never anyone else's access for them),
+ * and only while the run can still be going (a task lasts up to 24 h and may be retried).
+ */
+export async function driveSubject(db: Firestore, ref: { jobId?: string; previewId?: string }, now = Date.now()): Promise<{ uid: string; workspaceId: string } | null> {
+  const snap = await (ref.previewId ? previewsCol(db).doc(ref.previewId) : jobsCol(db).doc(ref.jobId!)).get();
+  if (!snap.exists) return null;
+  const d = snap.data() as { createdBy?: string | { uid?: string }; createdAt: string; workspaceId: string; status: string };
+  const uid = typeof d.createdBy === "string" ? d.createdBy : d.createdBy?.uid;
+  const maxAge = ref.previewId ? 30 * 60 * 1000 : 72 * 60 * 60 * 1000;
+  if (!uid || now - Date.parse(d.createdAt) > maxAge || (ref.previewId && d.status !== "running")) return null;
+  return { uid, workspaceId: d.workspaceId };
+}
+
 export async function workerConfig(db: Firestore, jobId: string) {
   const job = await getJob(db, jobId);
   if (!job) return null;

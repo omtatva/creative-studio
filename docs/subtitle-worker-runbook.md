@@ -125,3 +125,9 @@ DEPLOYED 2026-12-18:
 asia-south1-docker.pkg.dev/creative-studio-176c0/feedo/subtitle-worker@sha256:635b2baba721597763bd316b3f8bf5ae8e7c13860f96187d77e29b0c2bd1bc9a
 asia-southeast1-docker.pkg.dev/creative-studio-176c0/feedo/upscale-worker@sha256:a7e2cbc5e0a2d9f8e6e50b82d4f2f7da7248a2de61a851f344bd325d8b0c176f
 (builder grants removed and checked).
+
+## Connect Google Drive (subtitle-worker v8, upscale-worker v7)
+Settings on the Subtitles form; drive.readonly, per person, stored encrypted in drive_connections/{uid}. A job reads as the person who started it
+(and as the worker), and writes only as the worker, so finals need the save-elsewhere folder or a show folder shared with the worker.
+The worker asks POST /api/internal/subtitle-jobs/user-token; an older web answers 400 and the worker reads as itself, so images can go first.
+The OAuth consent screen must be Internal (External testing expires the permission after 7 days).

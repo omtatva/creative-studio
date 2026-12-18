@@ -6,6 +6,7 @@ import { Card, CardHeader, CardTitle } from "@/components/ui/Card";
 import { Button } from "@/components/ui/Button";
 import { Input } from "@/components/ui/Input";
 import { ToggleSwitch } from "@/components/ui/ToggleSwitch";
+import { DriveConnection } from "@/components/subtitles/DriveConnection";
 import { cn } from "@/lib/utils/cn";
 import { formatEpisodeList, parseEpisodeList } from "@/lib/utils/episodeList";
 import { SUBTITLE_MODES, SUBTITLE_STYLES, UPSCALE_DEFAULTS, isUpscaleMode, type SubtitleMode, type SubtitlePreview, type SubtitleShow, type SubtitleStyle } from "@/types/subtitle.types";
@@ -297,6 +298,8 @@ export function NewJobForm({ workspaceId, shows, onCreate, isCreating, workerCon
             </div>
           </div>
         )}
+
+        <DriveConnection />
 
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
           <div>

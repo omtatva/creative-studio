@@ -6,7 +6,7 @@ import sys
 
 from . import episodes as ep
 from .feedo import FeedoClient, metadata_token
-from .google import GoogleStore, access_token
+from .google import GoogleStore, access_token, person_token
 from .runner import Stopping, run_preview, run_task
 
 
@@ -18,9 +18,10 @@ def main() -> int:
     task = int(os.environ.get("CLOUD_RUN_TASK_INDEX", "0"))
     base = os.environ["FEEDO_BASE_URL"]
     audience = os.environ["SUBTITLE_WORKER_AUDIENCE"]
-    store = GoogleStore(access_token())
     feedo = FeedoClient(base, metadata_token(audience))
-    if os.environ.get("PREVIEW_ID"):
+    preview_id = os.environ.get("PREVIEW_ID")
+    store = GoogleStore(access_token(), user_token=person_token(feedo, {"previewId": preview_id} if preview_id else {"jobId": os.environ["JOB_ID"]}))
+    if preview_id:
         if task == 0:  # a preview is one task's work
             r = run_preview(store, feedo, os.environ["PREVIEW_ID"])
             print("preview:", "ok" if r.get("ok") else r.get("error"))

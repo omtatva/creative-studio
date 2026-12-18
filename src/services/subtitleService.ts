@@ -67,3 +67,9 @@ export const cancelSubtitleJob = (jobId: string) => call<{ job: SubtitleJob }>(`
 export const createSubtitlePreview = (p: NewSubtitlePreview) => call<{ preview: SubtitlePreview }>("/api/subtitles/previews", { method: "POST", body: JSON.stringify(p) });
 export const getSubtitleProof = (jobId: string, episodeId: string) => call<{ image: string }>(`/api/subtitles/jobs/${encodeURIComponent(jobId)}?proof=${encodeURIComponent(episodeId)}`);
 export const getSubtitlePreview = (previewId: string) => call<{ preview: SubtitlePreview }>(`/api/subtitles/previews/${encodeURIComponent(previewId)}`);
+
+/** The person's own Google Drive connection (read only), used by the jobs they start. */
+export const getDriveConnection = () => call<{ connected: boolean; email: string | null }>("/api/auth/google/drive");
+export const disconnectDrive = async () => { await call("/api/auth/google/drive", { method: "DELETE" }); };
+/** Sends the browser to Google's consent screen; Google brings it back to /subtitles. */
+export const connectDrive = async () => { window.location.href = (await call<{ authUrl: string }>("/api/auth/google?purpose=drive")).authUrl; };

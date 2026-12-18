@@ -1,6 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
 import { verifyRequestAuth, AuthVerificationError } from "@/lib/server/firebaseAdmin";
+import { randomBytes } from "crypto";
 import { createOAuthState } from "@/lib/server/oauthState";
+import { DRIVE_SCOPE } from "@/lib/server/driveConnection";
 
 export const runtime = "nodejs";
 
@@ -17,8 +19,10 @@ const GOOGLE_AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth";
 // this app has no use for and must not request.
 const GMAIL_OAUTH_SCOPES = ["openid", "email", "profile", "https://www.googleapis.com/auth/gmail.send"].join(" ");
 
+const DRIVE_OAUTH_SCOPES = ["openid", "email", "profile", DRIVE_SCOPE].join(" ");
+
 /**
- * Step 1 of the Gmail Connect flow — mints the Google consent-screen
+ * Step 1 of the Gmail Connect flow (and, with ?purpose=drive, of Connect Google Drive: same callback, read-only Drive scope) — mints the Google consent-screen
  * URL for the CALLING user's own Firebase UID.
  *
  * Why this is a fetch-then-redirect, not a plain `<a href>` link: the
@@ -81,6 +85,10 @@ export async function GET(request: NextRequest) {
     );
   }
 
+  // Drive also ties the consent to THIS browser (a cookie the callback checks), so a consent link sent to someone else cannot attach their Drive
+  // to the sender's account.
+  const drive = request.nextUrl.searchParams.get("purpose") === "drive" ? { nonce: randomBytes(16).toString("hex") } : undefined;
+
   let state: string;
   try {
     // The one call in this route that can throw for a reason unrelated
@@ -90,7 +98,7 @@ export async function GET(request: NextRequest) {
     // exactly what would make the client fall back to its generic
     // "Couldn't start the Gmail connection." message instead of
     // showing the real cause).
-    state = createOAuthState(uid);
+    state = createOAuthState(uid, drive);
   } catch (err) {
     const message = err instanceof Error ? err.message : "Unknown error creating OAuth state.";
     console.error("[auth/google] createOAuthState failed:", message);
@@ -101,7 +109,7 @@ export async function GET(request: NextRequest) {
   authUrl.searchParams.set("client_id", clientId!);
   authUrl.searchParams.set("redirect_uri", redirectUri!);
   authUrl.searchParams.set("response_type", "code");
-  authUrl.searchParams.set("scope", GMAIL_OAUTH_SCOPES);
+  authUrl.searchParams.set("scope", drive ? DRIVE_OAUTH_SCOPES : GMAIL_OAUTH_SCOPES);
   // offline + consent together guarantee Google returns a
   // refresh_token on every connect, including a user reconnecting
   // after a prior disconnect (without `prompt=consent`, Google only
@@ -110,6 +118,8 @@ export async function GET(request: NextRequest) {
   authUrl.searchParams.set("prompt", "consent");
   authUrl.searchParams.set("state", state);
 
-  console.log("[auth/google] authUrl minted", { uid, redirectUri, scope: GMAIL_OAUTH_SCOPES });
-  return NextResponse.json({ authUrl: authUrl.toString() });
+  console.log("[auth/google] authUrl minted", { uid, redirectUri, scope: drive ? DRIVE_OAUTH_SCOPES : GMAIL_OAUTH_SCOPES });
+  const response = NextResponse.json({ authUrl: authUrl.toString() });
+  if (drive) response.cookies.set("drive_oauth", drive.nonce, { httpOnly: true, secure: redirectUri!.startsWith("https://"), sameSite: "lax", path: "/api/auth/google", maxAge: 600 });
+  return response;
 }

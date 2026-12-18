@@ -50,14 +50,52 @@ class GoogleError(RuntimeError):
         self.status = status
 
 
+NO_ACCESS = (401, 403, 404)
+
+
+def person_token(feedo, ref: dict, clock: Callable[[], float] = time.time) -> Callable[[], str | None]:
+    """A read-only token for the Drive of the person who started the job (ref: {"jobId": ...} or {"previewId": ...}), from Feedo, cached until shortly
+    before it expires. None when they haven't connected their Drive: the worker then reads with its own account only."""
+    cache = {"tok": None, "until": 0.0}
+
+    def get() -> str | None:
+        if cache["until"] > clock():
+            return cache["tok"]
+        try:
+            r = feedo.user_token(ref)
+            tok = r.get("accessToken")
+            cache["tok"], cache["until"] = tok, clock() + (max(60, int(r.get("expiresIn") or 0) - 120) if tok else 600)
+        except Exception as e:  # noqa: BLE001 - an older Feedo, or Feedo briefly away: ask again in a minute
+            print(f"no Drive token from Feedo: {e}")
+            cache["tok"], cache["until"] = None, clock() + 60
+        return cache["tok"]
+
+    return get
+
+
 class GoogleStore:
-    def __init__(self, token: Callable[[], str], session: requests.Session | None = None, sleep: Callable[[float], None] = time.sleep):
+    """Reads with the person's Drive access where there is one (and the worker's own account too); writes only with the worker's own account."""
+
+    def __init__(self, token: Callable[[], str], session: requests.Session | None = None, sleep: Callable[[float], None] = time.sleep,
+                 user_token: Callable[[], str | None] | None = None):
         self.token = token
+        self.user_token = user_token or (lambda: None)
         self.s = session or requests.Session()
         self.sleep = sleep
 
-    def _req(self, method: str, url: str, ok: tuple[int, ...] = (200, 201, 204, 308), **kw) -> requests.Response:
-        headers = {"Authorization": f"Bearer {self.token()}", **kw.pop("headers", {})}
+    def _read(self, url: str, **kw) -> requests.Response:
+        """A GET as the person first, then as the worker (something shared only with the worker, or no Drive connected)."""
+        theirs = self.user_token()
+        if theirs:
+            try:
+                return self._req("GET", url, token=theirs, **kw)
+            except GoogleError as e:
+                if e.status not in NO_ACCESS:
+                    raise
+        return self._req("GET", url, **kw)
+
+    def _req(self, method: str, url: str, ok: tuple[int, ...] = (200, 201, 204, 308), token: str | None = None, **kw) -> requests.Response:
+        headers = {"Authorization": f"Bearer {token or self.token()}", **kw.pop("headers", {})}
         for attempt in range(6):
             r = self.s.request(method, url, headers=headers, timeout=120, **kw)
             if r.status_code in ok:
@@ -70,27 +108,46 @@ class GoogleStore:
 
     # ---- Drive
     def list_children(self, folder_id: str) -> list[DriveItem]:
+        """Everything either account can see: Drive answers an empty list, not an error, for a folder an account cannot see."""
+        theirs = self.user_token()
+        if not theirs:
+            return self._children(folder_id, None)
+        found: dict[str, DriveItem] = {}
+        errors: list[GoogleError] = []
+        for tok in (theirs, None):
+            try:
+                for it in self._children(folder_id, tok):
+                    found.setdefault(it.id, it)
+            except GoogleError as e:
+                if e.status not in NO_ACCESS:
+                    raise
+                errors.append(e)
+        if len(errors) == 2:
+            raise errors[1]
+        return list(found.values())
+
+    def _children(self, folder_id: str, token: str | None) -> list[DriveItem]:
         out, page = [], None
         while True:
             params = {"q": f"'{folder_id}' in parents and trashed=false", "fields": f"nextPageToken,files({FIELDS})", "pageSize": 1000, "supportsAllDrives": "true", "includeItemsFromAllDrives": "true"}
             if page:
                 params["pageToken"] = page
-            body = self._req("GET", f"{DRIVE}/files", params=params).json()
+            body = self._req("GET", f"{DRIVE}/files", params=params, token=token).json()
             out.extend(_item(f) for f in body.get("files", []))
             page = body.get("nextPageToken")
             if not page:
                 return out
 
     def download(self, file_id: str, dest: str) -> None:
-        r = self._req("GET", f"{DRIVE}/files/{file_id}", params={"alt": "media", "supportsAllDrives": "true"}, stream=True)
+        r = self._read(f"{DRIVE}/files/{file_id}", params={"alt": "media", "supportsAllDrives": "true"}, stream=True)
         with open(dest, "wb") as f:
             for chunk in r.iter_content(CHUNK):
                 f.write(chunk)
 
     def export_text(self, file_id: str) -> str:
-        mime = self._req("GET", f"{DRIVE}/files/{file_id}", params={"fields": "mimeType", "supportsAllDrives": "true"}).json().get("mimeType", "")
+        mime = self._read(f"{DRIVE}/files/{file_id}", params={"fields": "mimeType", "supportsAllDrives": "true"}).json().get("mimeType", "")
         if mime == "application/vnd.google-apps.document":
-            return self._req("GET", f"{DRIVE}/files/{file_id}/export", params={"mimeType": "text/plain"}).content.decode("utf-8", errors="replace")
+            return self._read(f"{DRIVE}/files/{file_id}/export", params={"mimeType": "text/plain"}).content.decode("utf-8", errors="replace")
         import tempfile
         with tempfile.NamedTemporaryFile(suffix=".bin", delete=False) as t:
             path = t.name
@@ -102,6 +159,16 @@ class GoogleStore:
                 return f.read().decode("utf-8", errors="replace")
         finally:
             os.unlink(path)
+
+    def can_add(self, folder_id: str) -> bool:
+        """Whether the worker's own account may put files into this folder."""
+        try:
+            body = self._req("GET", f"{DRIVE}/files/{folder_id}", params={"fields": "capabilities/canAddChildren", "supportsAllDrives": "true"}).json()
+        except GoogleError as e:
+            if e.status in (403, 404):
+                return False
+            raise
+        return bool(body.get("capabilities", {}).get("canAddChildren"))
 
     def ensure_folder(self, parent_id: str, name: str) -> str:
         """A folder path under parent ('Final Video/SRT' makes or reuses each level)."""
@@ -134,9 +201,9 @@ class GoogleStore:
 
     # ---- Sheets (read only)
     def sheet_tabs(self, sheet_id: str) -> list[str]:
-        body = self._req("GET", f"{SHEETS}/{sheet_id}", params={"fields": "sheets.properties.title"}).json()
+        body = self._read(f"{SHEETS}/{sheet_id}", params={"fields": "sheets.properties.title"}).json()
         return [s["properties"]["title"] for s in body.get("sheets", [])]
 
     def sheet_values(self, sheet_id: str, tab: str) -> list[list[object]]:
         rng = quote(f"'{tab}'!A1:Z3000", safe="")
-        return self._req("GET", f"{SHEETS}/{sheet_id}/values/{rng}", params={"valueRenderOption": "FORMATTED_VALUE"}).json().get("values", [])
+        return self._read(f"{SHEETS}/{sheet_id}/values/{rng}", params={"valueRenderOption": "FORMATTED_VALUE"}).json().get("values", [])

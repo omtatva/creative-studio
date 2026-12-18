@@ -31,8 +31,11 @@ function getStateSecret(): Buffer {
   return Buffer.from(raw, "base64");
 }
 
-export function createOAuthState(uid: string): string {
-  const payload = JSON.stringify({ uid, nonce: randomBytes(8).toString("hex"), exp: Date.now() + STATE_TTL_MS });
+/** What the consent is for: nothing = Gmail (send), "drive" = read the person's Drive. */
+export type OAuthPurpose = "drive";
+
+export function createOAuthState(uid: string, drive?: { nonce: string }): string {
+  const payload = JSON.stringify({ uid, nonce: drive?.nonce ?? randomBytes(8).toString("hex"), exp: Date.now() + STATE_TTL_MS, ...(drive ? { purpose: "drive" } : {}) });
   const payloadB64 = Buffer.from(payload, "utf8").toString("base64url");
   const signature = createHmac("sha256", getStateSecret()).update(payloadB64).digest("base64url");
   return `${payloadB64}.${signature}`;
@@ -42,6 +45,11 @@ export class InvalidOAuthStateError extends Error {}
 
 /** Verifies signature + expiry and returns the UID the state was minted for. Throws InvalidOAuthStateError on any tampering, expiry, or malformed input. */
 export function verifyOAuthState(state: string | null): string {
+  return readOAuthState(state).uid;
+}
+
+/** The same checks, with what the consent was for. */
+export function readOAuthState(state: string | null): { uid: string; nonce: string; purpose: OAuthPurpose | null } {
   if (!state || !state.includes(".")) {
     throw new InvalidOAuthStateError("Missing or malformed OAuth state.");
   }
@@ -57,7 +65,7 @@ export function verifyOAuthState(state: string | null): string {
     throw new InvalidOAuthStateError("OAuth state signature verification failed.");
   }
 
-  let payload: { uid?: string; exp?: number };
+  let payload: { uid?: string; exp?: number; nonce?: string; purpose?: string };
   try {
     payload = JSON.parse(Buffer.from(payloadB64, "base64url").toString("utf8"));
   } catch {
@@ -71,5 +79,5 @@ export function verifyOAuthState(state: string | null): string {
     throw new InvalidOAuthStateError("OAuth state has expired. Start the connect flow again.");
   }
 
-  return payload.uid;
+  return { uid: payload.uid, nonce: payload.nonce ?? "", purpose: payload.purpose === "drive" ? "drive" : null };
 }
