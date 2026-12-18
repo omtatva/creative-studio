@@ -83,7 +83,7 @@ def copy_project(store: Store, cfg: dict) -> str | None:
     found = child_folder(store, copy["folderId"], copy["project"])
     if found is None:
         # Drive answers an empty list, not an error, for a folder the account cannot see
-        raise RuntimeError(f'No folder named "{copy["project"]}" in the copy folder. Check the name, and that {SA_HINT} is a Content manager of that Shared drive.')
+        raise RuntimeError(f'No folder named "{copy["project"]}" in the copy folder. Check the name, and that the copy folder is shared with {SA_HINT} (Content manager).')
     return found.id
 
 

@@ -329,7 +329,7 @@ export function NewJobForm({ workspaceId, shows, onCreate, isCreating, workerCon
                   <p className="mt-1 text-[11px] text-foreground-muted">Made if it isn&apos;t there.</p>
                 </div>
                 <p className="text-[11px] text-foreground-muted sm:col-span-2">
-                  Copies go to: Shows / {copyProject.trim() || showName.trim() || "project"} / {copyDir.trim() || "folder"}. Add feedo-subtitle-worker@creative-studio-176c0.iam.gserviceaccount.com to that Shared drive as Content manager.
+                  Copies go to: Shows / {copyProject.trim() || showName.trim() || "project"} / {copyDir.trim() || "folder"}. Share that Shows folder with feedo-subtitle-worker@creative-studio-176c0.iam.gserviceaccount.com (Content manager).
                 </p>
               </div>
             )}
