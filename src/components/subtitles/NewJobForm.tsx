@@ -22,8 +22,9 @@ const label = "mb-1 block text-xs font-medium text-foreground-muted";
 const NAME_FORMAT_RE = /^[^{}/\\]*\{ep(?::0[1-4]d)?\}[^{}/\\]*$/;
 const DEFAULTS = { finalDir: "Final with SRT", nameFormat: "EP {ep}", kbps: "1800", crop16x9: false };
 const keyOf = (name: string) => name.trim().replace(/\s+/g, " ").toLowerCase();
-/** An earlier job to run again: the form is filled from it. `episodes` empty = everything it asked for; `elsewhere` = its folder could not be written to. */
-export interface JobRetry { nonce: number; job: SubtitleJob; episodes: number[]; elsewhere: boolean }
+const folderLink = (id: string) => `https://drive.google.com/drive/folders/${id}`;
+/** An earlier job to run again: the form is filled from it. `episodes` empty = everything it asked for. */
+export interface JobRetry { nonce: number; job: SubtitleJob; episodes: number[] }
 const MAX_PARALLEL = 20;
 const MAX_UPSCALE_PARALLEL = 5;
 
@@ -65,10 +66,7 @@ export function NewJobForm({ workspaceId, shows, onCreate, isCreating, workerCon
   const [upscaleSrtDir, setUpscaleSrtDir] = useState(UPSCALE_DEFAULTS.upscaleSrtDir);
   const [upscaleNameFormat, setUpscaleNameFormat] = useState(UPSCALE_DEFAULTS.upscaleNameFormat);
   const [saveStyle, setSaveStyle] = useState(true);
-  const [saveChoice, setSaveElsewhere] = useState<boolean | null>(null);   // null: not touched, the default below applies
-  const [saveUrl, setSaveUrl] = useState("");
-  const [saveProject, setSaveProject] = useState("");
-  const [saveDir, setSaveDir] = useState("SRT");
+  const [saveUrl, setSaveUrl] = useState("");   // the upload link: the finished files' folder is made directly in it
   const [parallel, setParallel] = useState(5);
   const [alsoSrt, setAlsoSrt] = useState(false);
   const [redo, setRedo] = useState(false);
@@ -91,29 +89,19 @@ export function NewJobForm({ workspaceId, shows, onCreate, isCreating, workerCon
     if (saved.upscaleSrtDir) setUpscaleSrtDir(saved.upscaleSrtDir);
     if (saved.upscaleNameFormat) setUpscaleNameFormat(saved.upscaleNameFormat);
     if (saved.style) setStyle(saved.style);
-    setSaveElsewhere(null);
-    setSaveProject(saved.saveTo?.project ?? "");
-    if (saved.saveTo) {
-      setSaveUrl(`https://drive.google.com/drive/folders/${saved.saveTo.folderId}`);
-      setSaveDir(saved.saveTo.dir);
+    // only an upload link of this form (no project folder level) is brought back: an older one points a level higher
+    if (saved.saveTo && !saved.saveTo.project) {
+      const { folderId, dir } = saved.saveTo;
+      setSaveUrl((cur) => cur || folderLink(folderId));
+      if (saved.upscaleSrtDir !== dir) setFinalDir(dir);
     }
     if (saved.sheetId) setSheetUrl((cur) => cur || `https://docs.google.com/spreadsheets/d/${saved.sheetId}/edit`);
     if (saved.folderId) setFolderUrl((cur) => cur || `https://drive.google.com/drive/folders/${saved.folderId}`);
   }, [saved]);
 
-  // The destination folder (Studio "Shows") is the same for every show. Once the workspace has used it, it is on by default, except
-  // for a show that was last run with it off.
-  const lastSaveTo = shows.filter((s) => s.saveTo).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))[0]?.saveTo;
-  const saveElsewhere = saveChoice ?? (saved?.saveTo !== null && !!(saved?.saveTo ?? lastSaveTo));
-  useEffect(() => {
-    if (!saveElsewhere || saveUrl || !lastSaveTo) return;
-    setSaveUrl(`https://drive.google.com/drive/folders/${lastSaveTo.folderId}`);
-    setSaveDir(lastSaveTo.dir);
-  }, [saveElsewhere, saveUrl, lastSaveTo]);
-
   useEffect(() => {
     if (!retry) return;
-    const { job, episodes, elsewhere } = retry;
+    const { job, episodes } = retry;
     filledFor.current = shows.find((s) => keyOf(s.name) === keyOf(job.showName))?.id ?? null;   // the job's settings, not the show's saved ones
     setShowName(job.showName);
     setSheetUrl(`https://docs.google.com/spreadsheets/d/${job.sheetId}/edit`);
@@ -137,12 +125,8 @@ export function NewJobForm({ workspaceId, shows, onCreate, isCreating, workerCon
     setCrop16x9(job.crop16x9 === true);
     setAlsoSrt(job.alsoSrt);
     setRedo(false);
-    setSaveElsewhere(job.saveTo || elsewhere ? true : null);
-    if (job.saveTo) {
-      setSaveUrl(`https://drive.google.com/drive/folders/${job.saveTo.folderId}`);
-      setSaveProject(job.saveTo.project);
-      setSaveDir(job.saveTo.dir);
-    }
+    setSaveUrl(job.saveTo && !job.saveTo.project ? folderLink(job.saveTo.folderId) : "");
+    if (job.saveTo) (job.mode === "show" ? setFinalDir : setUpscaleSrtDir)(job.saveTo.dir);
     setError(null);
     // eslint-disable-next-line react-hooks/exhaustive-deps -- once per press of Retry
   }, [retry?.nonce]);
@@ -203,10 +187,10 @@ export function NewJobForm({ workspaceId, shows, onCreate, isCreating, workerCon
     if (mode === "show" && !exampleName(nameFormat)) return setError("The file name needs exactly one {ep} (or {ep:02d}), for example: EP {ep}.");
     if (upscale && !exampleName(upscaleNameFormat)) return setError("The file name needs exactly one {ep} (or {ep:02d}), for example: Ep_{ep}.");
     if (mode === "upscale_show" && keyOf(upscaleDir) === keyOf(upscaleSrtDir)) return setError("The two folders must be different: both videos have the same file name.");
+    const saveDir = (mode === "upscale_show" ? upscaleSrtDir : finalDir).trim();
+    if (!saveUrl.trim() || !saveDir) return setError("Fill in the upload link and the folder name.");
     setError(null);
-    if (saveElsewhere && (mode === "show" || mode === "upscale_show") && (!saveUrl.trim() || !saveDir.trim())) return setError("Fill in the other folder's link and the new folder's name, or switch that option off.");
-    const elsewhere = saveElsewhere ? { saveUrl, saveProject, saveDir } : {};
-    const base = { ...elsewhere, showName, sheetUrl, folderUrl, mode, style, ...(r.episodes ? { episodes: r.episodes } : { episodeFrom: r.episodeFrom, episodeTo: r.episodeTo }), parallel: upscale ? MAX_UPSCALE_PARALLEL : parallel, alsoSrt, redo };
+    const base = { saveUrl, saveDir, showName, sheetUrl, folderUrl, mode, style, ...(r.episodes ? { episodes: r.episodes } : { episodeFrom: r.episodeFrom, episodeTo: r.episodeTo }), parallel: upscale ? MAX_UPSCALE_PARALLEL : parallel, alsoSrt, redo };
     const err = await onCreate(
       mode === "show" ? { ...base, finalDir, nameFormat, kbps: Number(kbps), crop16x9, saveStyle }
         : upscale ? { ...base, alsoSrt: mode === "upscale_show", upscaleDir, upscaleSrtDir, upscaleNameFormat, crop16x9, saveStyle }
@@ -228,7 +212,7 @@ export function NewJobForm({ workspaceId, shows, onCreate, isCreating, workerCon
         <CardTitle>New job</CardTitle>
       </CardHeader>
       <form onSubmit={submit} className="flex flex-col gap-5">
-        {retry && <p role="status" className="rounded-theme bg-primary/10 px-3 py-2 text-xs text-foreground">Filled from the earlier job of {retry.job.showName}. Check the folders, then press Start job.</p>}
+        {retry && <p role="status" className="rounded-theme bg-primary/10 px-3 py-2 text-xs text-foreground">Filled from the earlier job of {retry.job.showName}. Check the upload link and folder name, then press Start job.</p>}
         <div>
           <p className="mb-2 text-xs font-semibold uppercase tracking-wide text-foreground-muted">What to make</p>
           <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
@@ -275,109 +259,94 @@ export function NewJobForm({ workspaceId, shows, onCreate, isCreating, workerCon
           </div>
         </div>
 
-        {mode === "show" && (
-          <div className="rounded-theme bg-surface-muted p-3">
-            <p className="flex items-center gap-1.5 text-sm font-medium text-foreground"><Settings2 className="h-4 w-4" /> Show settings</p>
-            <p className="mb-3 text-xs text-foreground-muted">
-              {saved ? "Saved for this show and filled in. Changes are saved when the job starts." : "New show: fill these in once. They're saved for next time when the job starts."}
-            </p>
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-              <div>
-                <label className={label} htmlFor="sub-final">Finals folder name</label>
-                <Input id="sub-final" value={finalDir} onChange={(e) => setFinalDir(e.target.value)} placeholder="Final with SRT" required />
-                <p className="mt-1 text-[11px] text-foreground-muted">{saveElsewhere ? "Not used: the files go to the other Drive folder below." : "Inside the show folder. A folder in a folder: Final Video/SRT"}</p>
-              </div>
-              <div>
-                <label className={label} htmlFor="sub-name">File name</label>
-                <Input id="sub-name" value={nameFormat} onChange={(e) => setNameFormat(e.target.value)} placeholder="EP {ep}" required />
-                <p className={cn("mt-1 text-[11px]", example ? "text-foreground-muted" : "text-error")}>
-                  {example ? `Example: ${example}.mp4  ({ep:02d} gives ${exampleName("{ep:02d}")})` : "Needs exactly one {ep} or {ep:02d}."}
-                </p>
-              </div>
-              <div>
-                <label className={label} htmlFor="sub-kbps">Video bitrate (kbps)</label>
-                <Input id="sub-kbps" inputMode="numeric" value={kbps} onChange={(e) => setKbps(e.target.value.replace(/\D/g, ""))} placeholder="1800" />
-              </div>
-              <div className="flex items-end pb-1">
-                <ToggleSwitch checked={crop16x9} onChange={setCrop16x9} label="Centre-crop 16:9 videos to square" description="Off: a 16:9 video is flagged instead." />
-              </div>
+        <DriveConnection />
+
+        <div className="rounded-theme bg-surface-muted p-3">
+          <p className="mb-3 text-sm font-medium text-foreground">1. Where to take from</p>
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <div>
+              <label className={label} htmlFor="sub-sheet">Script sheet link <span className="font-normal">(Show Name, Episode, Script Link)</span></label>
+              <Input id="sub-sheet" value={sheetUrl} onChange={(e) => setSheetUrl(e.target.value)} placeholder="https://docs.google.com/spreadsheets/d/…" required />
+            </div>
+            <div>
+              <label className={label} htmlFor="sub-folder">Episode videos folder link</label>
+              <Input id="sub-folder" value={folderUrl} onChange={(e) => setFolderUrl(e.target.value)} placeholder="The show's Drive folder" required />
             </div>
           </div>
-        )}
+        </div>
 
-        {upscale && (
-          <div className="rounded-theme bg-surface-muted p-3">
-            <p className="flex items-center gap-1.5 text-sm font-medium text-foreground"><Settings2 className="h-4 w-4" /> Show settings</p>
-            <p className="mb-3 text-xs text-foreground-muted">
-              {saved?.upscaleDir ? "Saved for this show and filled in. Changes are saved when the job starts." : "Fill these in once. They're saved for this show when the job starts."}
-            </p>
-            <div className={cn("grid grid-cols-1 gap-3", mode === "upscale_show" ? "sm:grid-cols-3" : "sm:grid-cols-2")}>
-              <div>
-                <label className={label} htmlFor="sub-updir">Upscaled folder</label>
-                <Input id="sub-updir" value={upscaleDir} onChange={(e) => setUpscaleDir(e.target.value)} placeholder="Upscaled" required />
-              </div>
-              {mode === "upscale_show" && (
+        <div className="rounded-theme border-2 border-primary/60 bg-surface-muted p-3">
+          <p className="mb-3 text-sm font-medium text-foreground">2. Where to upload</p>
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <div className="sm:col-span-2">
+              <label className={label} htmlFor="sub-saveurl">Upload link</label>
+              <Input id="sub-saveurl" value={saveUrl} onChange={(e) => setSaveUrl(e.target.value)} placeholder="Drive folder link where the files should go" required />
+              <p className="mt-1 text-[11px] text-foreground-muted">A folder in a Shared drive, shared with feedo-subtitle-worker@creative-studio-176c0.iam.gserviceaccount.com (Content manager).</p>
+            </div>
+            {mode === "upscale_show" ? (
+              <>
                 <div>
-                  <label className={label} htmlFor="sub-upsrt">Upscaled + SRT folder</label>
+                  <label className={label} htmlFor="sub-upsrt">Folder name (with subtitles)</label>
                   <Input id="sub-upsrt" value={upscaleSrtDir} onChange={(e) => setUpscaleSrtDir(e.target.value)} placeholder="Upscaled + SRT" required />
                 </div>
-              )}
+                <div>
+                  <label className={label} htmlFor="sub-updir">Folder name (without subtitles)</label>
+                  <Input id="sub-updir" value={upscaleDir} onChange={(e) => setUpscaleDir(e.target.value)} placeholder="Upscaled" required />
+                </div>
+              </>
+            ) : (
+              <div className="sm:col-span-2">
+                <label className={label} htmlFor="sub-final">Folder name</label>
+                <Input id="sub-final" value={finalDir} onChange={(e) => setFinalDir(e.target.value)} placeholder="SRT" required />
+              </div>
+            )}
+            <p className="text-[11px] text-foreground-muted sm:col-span-2">
+              Files go to: upload link / {(mode === "upscale_show" ? upscaleSrtDir : finalDir).trim() || "folder name"}{mode === "upscale_show" ? ` and upload link / ${upscaleDir.trim() || "folder name"}` : ""}. A folder that isn&apos;t there is made.
+            </p>
+          </div>
+        </div>
+
+        <div className="rounded-theme bg-surface-muted p-3">
+          <p className="flex items-center gap-1.5 text-sm font-medium text-foreground"><Settings2 className="h-4 w-4" /> 3. File settings</p>
+          <p className="mb-3 text-xs text-foreground-muted">
+            {saved ? "Saved for this show and filled in. Changes are saved when the job starts." : "Fill these in once. They're saved for this show when the job starts."}
+          </p>
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            {upscale ? (
               <div>
                 <label className={label} htmlFor="sub-upname">File name</label>
                 <Input id="sub-upname" value={upscaleNameFormat} onChange={(e) => setUpscaleNameFormat(e.target.value)} placeholder="Ep_{ep}" required />
                 <p className={cn("mt-1 text-[11px]", upExample ? "text-foreground-muted" : "text-error")}>
-                  {upExample ? `Example: ${upExample}.mp4${mode === "upscale_show" ? `, ${upExample}.srt` : ""}` : "Needs exactly one {ep} or {ep:02d}."}
+                  {upExample ? `Example: ${upExample}.mp4, ${upExample}.srt` : "Needs exactly one {ep} or {ep:02d}."}
                 </p>
               </div>
-            </div>
-            <p className="mt-1 text-[11px] text-foreground-muted">{saveElsewhere && mode === "upscale_show" ? "The Upscaled folder is made inside the project folder of the other Drive folder below; Upscaled + SRT is not used." : "Folders are inside the show folder."}</p>
+            ) : (
+              <>
+                <div>
+                  <label className={label} htmlFor="sub-name">File name</label>
+                  <Input id="sub-name" value={nameFormat} onChange={(e) => setNameFormat(e.target.value)} placeholder="EP {ep}" required />
+                  <p className={cn("mt-1 text-[11px]", example ? "text-foreground-muted" : "text-error")}>
+                    {example ? `Example: ${example}.mp4  ({ep:02d} gives ${exampleName("{ep:02d}")})` : "Needs exactly one {ep} or {ep:02d}."}
+                  </p>
+                </div>
+                <div>
+                  <label className={label} htmlFor="sub-kbps">Video bitrate (kbps)</label>
+                  <Input id="sub-kbps" inputMode="numeric" value={kbps} onChange={(e) => setKbps(e.target.value.replace(/\D/g, ""))} placeholder="1800" />
+                </div>
+                <div className="sm:col-span-2">
+                  <ToggleSwitch checked={crop16x9} onChange={setCrop16x9} label="Centre-crop 16:9 videos to square" description="Off: a 16:9 video is flagged instead." />
+                </div>
+              </>
+            )}
+          </div>
+          {upscale && (
             <div className="mt-3 flex flex-wrap gap-x-5 gap-y-1 text-xs text-foreground-muted">
               <span className="inline-flex items-center gap-1"><Sparkles className="h-3.5 w-3.5" /> AI enhance: Vmake-like, the same for every episode</span>
               <span className="inline-flex items-center gap-1"><FileVideo className="h-3.5 w-3.5" /> 1080x1080, about 480 MB (under 500 MB)</span>
               <span className="inline-flex items-center gap-1"><Volume2 className="h-3.5 w-3.5" /> The original audio</span>
             </div>
-          </div>
-        )}
-
-        <DriveConnection />
-
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-          <div>
-            <label className={label} htmlFor="sub-sheet">Script sheet link <span className="font-normal">(Show Name, Episode, Script Link)</span></label>
-            <Input id="sub-sheet" value={sheetUrl} onChange={(e) => setSheetUrl(e.target.value)} placeholder="https://docs.google.com/spreadsheets/d/…" required />
-          </div>
-          <div>
-            <label className={label} htmlFor="sub-folder">Drive folder of the show</label>
-            <Input id="sub-folder" value={folderUrl} onChange={(e) => setFolderUrl(e.target.value)} placeholder="https://drive.google.com/drive/folders/…" required />
-          </div>
+          )}
         </div>
-
-        {(mode === "show" || mode === "upscale_show") && (
-          <div className="rounded-theme bg-surface-muted p-3">
-            <ToggleSwitch checked={saveElsewhere} onChange={setSaveElsewhere} label="Save the finished files in another Drive folder instead" description="Everything goes only there, not into the show folder. For example the Studio drive: Shows / project / your folder." />
-            {saveElsewhere && (
-              <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2">
-                <div className="sm:col-span-2">
-                  <label className={label} htmlFor="sub-saveurl">Shows folder link</label>
-                  <Input id="sub-saveurl" value={saveUrl} onChange={(e) => setSaveUrl(e.target.value)} placeholder="https://drive.google.com/drive/folders/…" required />
-                </div>
-                <div>
-                  <label className={label} htmlFor="sub-saveproject">Project folder name</label>
-                  <Input id="sub-saveproject" value={saveProject} onChange={(e) => setSaveProject(e.target.value)} placeholder={showName || "Same as the show name"} />
-                  <p className="mt-1 text-[11px] text-foreground-muted">Empty = the show name. Made if it isn&apos;t there, so check the spelling.</p>
-                </div>
-                <div>
-                  <label className={label} htmlFor="sub-savedir">New folder inside the project</label>
-                  <Input id="sub-savedir" value={saveDir} onChange={(e) => setSaveDir(e.target.value)} placeholder="SRT" required />
-                  <p className="mt-1 text-[11px] text-foreground-muted">Made if it isn&apos;t there.</p>
-                </div>
-                <p className="text-[11px] text-foreground-muted sm:col-span-2">
-                  Files go only to: Shows / {saveProject.trim() || showName.trim() || "project"} / {saveDir.trim() || "folder"}. Share that Shows folder with feedo-subtitle-worker@creative-studio-176c0.iam.gserviceaccount.com (Content manager).
-                </p>
-              </div>
-            )}
-          </div>
-        )}
 
         {(burned || upscale) && (
           <div>

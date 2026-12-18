@@ -18,7 +18,7 @@ export type SubtitleStyle = "yellow" | "solid" | "house";
 
 /** The choices offered when starting a job. */
 export const SUBTITLE_MODES: { key: SubtitleMode; label: string; hint: string }[] = [
-  { key: "show", label: "SRT", hint: "Subtitled 1080x1080 video in the show's style, in the show's finals folder." },
+  { key: "show", label: "SRT", hint: "Subtitled 1080x1080 video in the show's style." },
   // "Upscale" alone is not offered any more (2026-12-11): Upscale + SRT already delivers the clean upscaled video too. Old jobs still show.
   { key: "upscale_show", label: "Upscale + SRT", hint: "Two folders: the upscaled video without subtitles, and the upscaled video with subtitles + the .srt." },
 ];
@@ -55,6 +55,7 @@ export const UPSCALE_DEFAULTS: SubtitleUpscaleSettings = { upscaleDir: "Upscaled
 /** Save the finished files in <folder>/<project>/<dir> (the Studio drive: Shows/<project>/<dir>) instead of the show's finals folder. The project folder must exist. */
 export interface SubtitleSaveTo {
   folderId: string;
+  /** A folder level between folderId and dir that older jobs had; "" = dir is made directly in folderId. */
   project: string;
   dir: string;
 }

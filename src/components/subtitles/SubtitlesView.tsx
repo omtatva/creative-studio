@@ -32,8 +32,7 @@ export function SubtitlesView(props: {
     const missed = await getSubtitleJob(job.id)
       .then((r) => r.episodes.filter((e) => e.status === "failed" || e.status === "flagged"))
       .catch(() => []);
-    const notShared = [job.message ?? "", ...missed.flatMap((e) => e.reasons)].some((t) => t.includes("Shared drive"));
-    setRetry({ nonce: Date.now(), job, episodes: missed.map((e) => e.episode), elsewhere: notShared });
+    setRetry({ nonce: Date.now(), job, episodes: missed.map((e) => e.episode) });
     formRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
   };
 

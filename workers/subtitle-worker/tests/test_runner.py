@@ -271,6 +271,15 @@ class SaveTo(unittest.TestCase):
         self.assertIn("Saved in heir in hiding/SRT.", f.eps[1]["result"]["reasons"])
         self.assertEqual(list(self.made(st, "SHOWS")), ["Heir in  Hiding"])  # no second project folder
 
+    def test_without_a_project_level_the_folder_is_made_in_the_upload_folder(self):
+        st, cfg = self.world()
+        cfg["saveTo"] = {"folderId": "SHOWS", "project": "", "dir": "SRT"}
+        f, errors = self.run_job(st, cfg)
+        self.assertEqual(errors, [])
+        folder = self.made(st, "SHOWS")["SRT"]
+        self.assertEqual(sorted(self.made(st, folder)), ["EP 1.mp4", "EP 1.srt"])
+        self.assertIn("Saved in SRT.", f.eps[1]["result"]["reasons"])
+
     def test_done_means_done_in_that_folder(self):
         st, cfg = self.world(episodes=(1, 2))  # EP 2 is in the show's old finals folder, EP 1 is in the project's folder
         st.children["proj"].append(item("srtdir", "SRT", FOLDER, 0))

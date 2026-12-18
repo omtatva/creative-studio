@@ -54,7 +54,8 @@ export function JobCard({ job, episodes, isOpen, onToggle, onCancel, onRetry, ca
   const badge = JOB_BADGE[job.status];
   const canRetry = !live && (job.mode === "show" || job.mode === "upscale_show") && (job.status === "failed" || c.failed + c.flagged > 0 || c.total === 0);
   const up = isUpscaleMode(job.mode);
-  const into = job.saveTo ? ` · into ${job.mode === "upscale_show" ? `${job.saveTo.project}/${job.upscaleDir ?? "Upscaled"} and ` : ""}${job.saveTo.project}/${job.saveTo.dir}` : job.mode === "show" && job.finalDir ? ` · into ${job.finalDir}` : job.mode === "upscale_show" ? ` · into ${job.upscaleDir ?? "Upscaled"} and ${job.finalDir}` : job.mode === "upscale" && job.finalDir ? ` · into ${job.finalDir}` : "";
+  const at = job.saveTo?.project ? `${job.saveTo.project}/` : "";
+  const into = job.saveTo ? ` · into ${job.mode === "upscale_show" ? `${at}${job.upscaleDir ?? "Upscaled"} and ` : ""}${at}${job.saveTo.dir}` : job.mode === "show" && job.finalDir ? ` · into ${job.finalDir}` : job.mode === "upscale_show" ? ` · into ${job.upscaleDir ?? "Upscaled"} and ${job.finalDir}` : job.mode === "upscale" && job.finalDir ? ` · into ${job.finalDir}` : "";
   const [proof, setProof] = useState<{ name: string; image: string | null; error?: string } | null>(null);
   const openProof = async (e: SubtitleEpisode) => {
     setProof({ name: e.name, image: null });

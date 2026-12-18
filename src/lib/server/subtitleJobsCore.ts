@@ -110,16 +110,14 @@ export function validateUpscaleSettings(body: Record<string, unknown>): { ok: tr
   return { ok: true, value: { upscaleDir, upscaleSrtDir, upscaleNameFormat } };
 }
 
-/** Where to save the finals instead of the show's finals folder, checked. No link = the finals folder. An empty project name means the show's name. */
-export function validateSaveTo(body: Record<string, unknown>, showName: string): { ok: true; value: SubtitleSaveTo | null } | { ok: false; error: string } {
+/** Where to save the finals, checked: the upload link and the folder made in it (`project` is a folder level older jobs had; "" = none). No link = the finals folder. */
+export function validateSaveTo(body: Record<string, unknown>): { ok: true; value: SubtitleSaveTo | null } | { ok: false; error: string } {
   if (typeof body.saveUrl !== "string" || !body.saveUrl.trim()) return { ok: true, value: null };
   const folderId = parseFolderId(body.saveUrl);
-  if (!folderId) return { ok: false, error: "The other folder's link doesn't look like a Google Drive folder link." };
-  const project = cleanFolder(typeof body.saveProject === "string" && body.saveProject.trim() ? body.saveProject : showName);
-  if (!project || project.includes("/")) return { ok: false, error: "Enter the project folder's name (one folder, without /)." };
+  if (!folderId) return { ok: false, error: "The upload link doesn't look like a Google Drive folder link." };
   const dir = cleanFolder(body.saveDir);
-  if (!dir || dir.includes("/")) return { ok: false, error: "Enter the name of the folder to make inside the project (without /), for example: SRT." };
-  return { ok: true, value: { folderId, project, dir } };
+  if (!dir || dir.includes("/")) return { ok: false, error: "Enter the folder name (without /), for example: SRT." };
+  return { ok: true, value: { folderId, project: "", dir } };
 }
 
 export function validateShowSettings(body: Record<string, unknown>): { ok: true; value: SubtitleShowSettings } | { ok: false; error: string } {
@@ -173,7 +171,7 @@ export function validateJobInput(body: Record<string, unknown>): { ok: true; val
   if (parallel === null) return { ok: false, error: `Run between 1 and ${maxPar} episodes at a time.` };
   let saveTo: SubtitleSaveTo | null = null;
   if (mode === "show" || mode === "upscale_show") {
-    const v = validateSaveTo(body, showName);
+    const v = validateSaveTo(body);
     if (!v.ok) return v;
     saveTo = v.value;
     if (saveTo && up && mode === "upscale_show" && saveTo.dir.toLowerCase() === up.upscaleDir.toLowerCase()) return { ok: false, error: "The new folder's name must differ from the upscaled folder's: both videos have the same file name." };

@@ -32,9 +32,8 @@ export interface NewSubtitleJob {
   crop16x9?: boolean;
   /** Make the chosen look the show's default. */
   saveStyle?: boolean;
-  /** Modes "show" and "upscale_show": save the finished files (not into the finals folder) into <saveUrl>/<saveProject or show name>/<saveDir>. */
+  /** Modes "show" and "upscale_show": save the finished files (not into the finals folder) into <saveUrl>/<saveDir>: the upload link and the folder name. */
   saveUrl?: string;
-  saveProject?: string;
   saveDir?: string;
   /** Modes "upscale" and "upscale_show". */
   upscaleDir?: string;

@@ -83,6 +83,8 @@ def save_project(store: Store, cfg: dict, make: bool = False, wait_s: float = 0,
     can_add = getattr(store, "can_add", None)
     if can_add is not None and not can_add(to["folderId"]):  # before any work: an upload there would be refused after it
         raise RuntimeError(f"Feedo cannot save into that folder: it must be in a Shared drive shared with {SA_HINT} as Content manager.")
+    if not to.get("project"):  # the folder for the finals is made directly in the upload folder
+        return to["folderId"]
     found = child_folder(store, to["folderId"], to["project"])
     if found is None and make:
         return store.ensure_folder(to["folderId"], to["project"])
@@ -198,9 +200,9 @@ MIME = {"video": "video/mp4", "srt": "application/x-subrip"}
 
 
 def saved_in(cfg: dict) -> str | None:
-    """"<project>/<dir>" when the finals go to another Drive folder."""
+    """"<project>/<dir>" (or "<dir>") when the finals go to another Drive folder."""
     to = cfg.get("saveTo")
-    return f"{to['project']}/{to['dir']}" if to else None
+    return "/".join(p for p in (to.get("project"), to["dir"]) if p) if to else None
 
 
 def process_episode(store: Store, cfg: dict, idx: Index, claim: dict, name_pattern: str, final_dir_name: str, threads: int = 4, pipeline=default_pipeline) -> dict:
@@ -271,7 +273,8 @@ def process_episode(store: Store, cfg: dict, idx: Index, claim: dict, name_patte
             up = store.upload(final_id, path, fname, MIME[kind], replace_id=old.id if old is not None else None)
             report["outputs"].append({"kind": kind, "name": fname, "driveFileId": up.id, "bytes": up.size, "folder": where})
         if idx.save_project_id:
-            also = f" (the upscaled video without subtitles in {cfg['saveTo']['project']}/{upscale_dir(cfg)})" if upscale_dir(cfg) else ""
+            clean = "/".join(p for p in (cfg["saveTo"].get("project"), upscale_dir(cfg)) if p)
+            also = f" (the upscaled video without subtitles in {clean})" if upscale_dir(cfg) else ""
             report["reasons"].append(f"Saved in {saved_in(cfg)}{also}.")
         return report
 
