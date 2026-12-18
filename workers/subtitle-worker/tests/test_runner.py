@@ -235,6 +235,72 @@ class Episodes(unittest.TestCase):
         self.assertTrue(ep.final_exists(fin, 12, "EP 12"))
 
 
+class CopyTo(unittest.TestCase):
+    """The extra copy of the finals into <copy folder>/<project>/<dir>."""
+
+    def world(self, **kw):
+        st, cfg = make_world(mode="show", episodes=(1, 1), also_srt=True, **kw)
+        st.children["SHOWS"] = [item("proj", "Heir in  Hiding", FOLDER, 0)]
+        st.children["proj"] = [item("anim", "01_Animation_Raw", FOLDER, 0)]
+        cfg["copyTo"] = {"folderId": "SHOWS", "project": "heir in hiding", "dir": "SRT"}
+        cfg["finalDir"] = "Finals"
+        return st, cfg
+
+    def run_job(self, st, cfg, pipeline=None):
+        f = FakeFeedo(cfg)
+        errors = []
+        f.job_error = lambda job_id, message: errors.append(message)
+        try:
+            runner.run_task(st, f, "J", 0, "w1", pipeline=pipeline or FakePipeline())
+        except Exception:  # noqa: BLE001
+            pass
+        return f, errors
+
+    def made(self, st, parent):
+        return {it.name: it.id for it in st.children.get(parent, [])}
+
+    def test_video_and_srt_are_also_put_in_the_new_folder_of_the_project(self):
+        st, cfg = self.world()
+        f, errors = self.run_job(st, cfg)
+        self.assertEqual(errors, [])
+        folder = self.made(st, "proj")["SRT"]
+        self.assertEqual(sorted(self.made(st, folder)), ["EP 1.mp4", "EP 1.srt"])
+        self.assertEqual(sorted(self.made(st, "fin")), ["EP 1.mp4", "EP 1.srt", "EP 2.mp4"])  # the finals are delivered as before
+        self.assertIn("Copied to heir in hiding/SRT.", f.eps[1]["result"]["reasons"])
+        self.assertEqual(list(self.made(st, "SHOWS")), ["Heir in  Hiding"])  # no second project folder
+
+    def test_a_missing_project_folder_stops_the_job_before_any_work(self):
+        st, cfg = self.world()
+        cfg["copyTo"]["project"] = "Wrong Name"
+        pipe = FakePipeline()
+        f, errors = self.run_job(st, cfg, pipe)
+        self.assertEqual((pipe.calls, st.uploads, f.eps), ([], [], {}))
+        self.assertIn('No folder named "Wrong Name"', errors[0])
+        self.assertEqual(list(self.made(st, "SHOWS")), ["Heir in  Hiding"])
+
+    def test_a_failed_copy_keeps_the_episode_ok_and_says_why(self):
+        st, cfg = self.world()
+        real = st.upload
+
+        def upload(parent_id, path, name, mime, replace_id=None):
+            if parent_id != "fin":
+                raise GoogleError(403, "Google POST ['v3', 'files'] answered 403: insufficientFilePermissions")
+            return real(parent_id, path, name, mime, replace_id)
+
+        st.upload = upload
+        f, errors = self.run_job(st, cfg)
+        self.assertEqual(f.eps[1]["status"], "ok")
+        self.assertIn("NOT copied to heir in hiding/SRT", " ".join(f.eps[1]["result"]["reasons"]))
+
+    def test_copies_are_never_taken_for_source_videos(self):
+        st, cfg = self.world()
+        st.children["ROOT"].append(item("srtdir", "SRT", FOLDER, 0))
+        st.children["srtdir"] = [item("copy1", "EP 1.mp4", modified="2027-01-01T00:00:00Z")]
+        st.children["SHOWS2"] = [item("ROOT", "heir in hiding", FOLDER, 0)]  # the show folder IS the project folder
+        cfg["copyTo"]["folderId"] = "SHOWS2"
+        self.assertEqual(ep.pick_video(runner.build_index(st, cfg).videos, 1).id, "v1")
+
+
 class Runner(unittest.TestCase):
     def test_register_statuses(self):
         st, cfg = make_world(episodes=(1, 5))

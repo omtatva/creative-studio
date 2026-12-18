@@ -27,6 +27,7 @@ class Index:
     finals: list[DriveItem] = field(default_factory=list)
     final_dir_id: str | None = None
     upscale_dir_id: str | None = None
+    copy_project_id: str | None = None  # the existing project folder the extra copy goes into
 
 
 def in_scope(cfg: dict, n: int) -> bool:
@@ -65,6 +66,27 @@ def is_permanent(e: BaseException) -> bool:
     return getattr(e, "status", None) in PERMANENT
 
 
+def plain(name: str) -> str:
+    return " ".join(name.split()).lower()
+
+
+def child_folder(store: Store, parent_id: str, name: str) -> DriveItem | None:
+    return next((it for it in store.list_children(parent_id) if it.is_folder and plain(it.name) == plain(name)), None)
+
+
+def copy_project(store: Store, cfg: dict) -> str | None:
+    """The project folder of the extra copy (<folder>/<project>). It is made by the team, never by the worker: a typo must not start a second
+    project. Looked up before any work starts, so a wrong name costs nothing."""
+    copy = cfg.get("copyTo")
+    if not copy:
+        return None
+    found = child_folder(store, copy["folderId"], copy["project"])
+    if found is None:
+        # Drive answers an empty list, not an error, for a folder the account cannot see
+        raise RuntimeError(f'No folder named "{copy["project"]}" in the copy folder. Check the name, and that {SA_HINT} is a Content manager of that Shared drive.')
+    return found.id
+
+
 def build_index(store: Store, cfg: dict, final_dir_name: str = ep.DEFAULT_FINAL_DIR) -> Index:
     idx = Index(root_id=cfg["folderId"])
     rows = None
@@ -83,6 +105,11 @@ def build_index(store: Store, cfg: dict, final_dir_name: str = ep.DEFAULT_FINAL_
     # Our outputs are never taken for source videos: an upscaled Ep_7.mp4, or a subtitled final, would otherwise be the newest "EP 7" (a subtitled
     # final taken as the source got a second set of subtitles on top, 2026-12-11). Feedo lists every output folder of this show folder (skipDirs).
     skip = {d.id for d in (fd, ud) if d}
+    idx.copy_project_id = copy_project(store, cfg)
+    if idx.copy_project_id:  # if the show folder is that project folder, earlier copies must not be taken for source videos
+        made = child_folder(store, idx.copy_project_id, cfg["copyTo"]["dir"])
+        if made:
+            skip.add(made.id)
     for name in {ep.DEFAULT_FINAL_DIR, *[n for n in cfg.get("skipDirs") or [] if isinstance(n, str) and n.strip()]}:
         d = ep.find_final_dir(store, idx.root_id, name)
         if d:
@@ -200,7 +227,31 @@ def process_episode(store: Store, cfg: dict, idx: Index, claim: dict, name_patte
                 continue
             up = store.upload(final_id, path, fname, MIME[kind], replace_id=old.id if old is not None else None)
             report["outputs"].append({"kind": kind, "name": fname, "driveFileId": up.id, "bytes": up.size, "folder": where})
+        if idx.copy_project_id:
+            report["reasons"].append(copy_finals(store, cfg, idx.copy_project_id, [p for p, where in targets if where == "final"]))
         return report
+
+
+def copy_finals(store: Store, cfg: dict, project_id: str, paths: list[str]) -> str:
+    """The extra copy of what went to the finals folder. Its failure does not fail the episode (the finals are delivered, and running it again
+    would pay for all the work again): the reason is shown on the episode instead. Returns that note."""
+    copy = cfg["copyTo"]
+    where = f"{copy['project']}/{copy['dir']}"
+    try:
+        folder = store.ensure_folder(project_id, copy["dir"])
+        there = {it.name: it for it in store.list_children(folder) if not it.is_folder}
+        kept = []
+        for path in paths:
+            fname = os.path.basename(path)
+            old = there.get(fname)
+            if old is not None and not cfg.get("redo"):
+                kept.append(fname)
+                continue
+            store.upload(folder, path, fname, MIME["srt" if fname.endswith(".srt") else "video"], replace_id=old.id if old is not None else None)
+        return f"Copied to {where}." if not kept else f"Already in {where}, left untouched: {', '.join(kept)}."
+    except Exception as e:  # noqa: BLE001
+        traceback.print_exc()
+        return f"Delivered to the finals folder, but NOT copied to {where}: {explain(e)[:200]}"
 
 
 class Stopping(BaseException):  # not an Exception, so no "except Exception" on the way can swallow it
@@ -259,6 +310,8 @@ def run_task(store: Store, feedo, job_id: str, task_index: int, worker_id: str, 
     try:
         name_pattern, final_dir_name = show_settings(cfg, name_pattern, final_dir_name)
         idx = build_index(store, cfg, final_dir_name)
+        if task_index == 0 and idx.copy_project_id:
+            store.ensure_folder(idx.copy_project_id, cfg["copyTo"]["dir"])  # made once, up front: also shows that the worker may write there
     except Exception as e:  # noqa: BLE001 - the job could not start: say why on the job, then stop this task
         if task_index == 0:
             try:

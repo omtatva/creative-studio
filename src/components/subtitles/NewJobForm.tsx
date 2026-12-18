@@ -61,6 +61,10 @@ export function NewJobForm({ workspaceId, shows, onCreate, isCreating, workerCon
   const [upscaleSrtDir, setUpscaleSrtDir] = useState(UPSCALE_DEFAULTS.upscaleSrtDir);
   const [upscaleNameFormat, setUpscaleNameFormat] = useState(UPSCALE_DEFAULTS.upscaleNameFormat);
   const [saveStyle, setSaveStyle] = useState(true);
+  const [copyOn, setCopyOn] = useState(false);
+  const [copyUrl, setCopyUrl] = useState("");
+  const [copyProject, setCopyProject] = useState("");
+  const [copyDir, setCopyDir] = useState("SRT");
   const [parallel, setParallel] = useState(5);
   const [alsoSrt, setAlsoSrt] = useState(false);
   const [redo, setRedo] = useState(false);
@@ -83,9 +87,25 @@ export function NewJobForm({ workspaceId, shows, onCreate, isCreating, workerCon
     if (saved.upscaleSrtDir) setUpscaleSrtDir(saved.upscaleSrtDir);
     if (saved.upscaleNameFormat) setUpscaleNameFormat(saved.upscaleNameFormat);
     if (saved.style) setStyle(saved.style);
+    setCopyOn(!!saved.copyTo);
+    setCopyProject(saved.copyTo?.project ?? "");
+    if (saved.copyTo) {
+      setCopyUrl(`https://drive.google.com/drive/folders/${saved.copyTo.folderId}`);
+      setCopyDir(saved.copyTo.dir);
+    }
     if (saved.sheetId) setSheetUrl((cur) => cur || `https://docs.google.com/spreadsheets/d/${saved.sheetId}/edit`);
     if (saved.folderId) setFolderUrl((cur) => cur || `https://drive.google.com/drive/folders/${saved.folderId}`);
   }, [saved]);
+
+  // The destination folder (Studio "Shows") is the same for every show, so the last one used is offered when the copy is switched on.
+  const lastCopy = shows.filter((s) => s.copyTo).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))[0]?.copyTo;
+  const toggleCopy = (on: boolean) => {
+    setCopyOn(on);
+    if (on && !copyUrl && lastCopy) {
+      setCopyUrl(`https://drive.google.com/drive/folders/${lastCopy.folderId}`);
+      setCopyDir(lastCopy.dir);
+    }
+  };
 
   const upscale = isUpscaleMode(mode);
   const maxParallel = upscale ? MAX_UPSCALE_PARALLEL : MAX_PARALLEL;
@@ -144,7 +164,9 @@ export function NewJobForm({ workspaceId, shows, onCreate, isCreating, workerCon
     if (upscale && !exampleName(upscaleNameFormat)) return setError("The file name needs exactly one {ep} (or {ep:02d}), for example: Ep_{ep}.");
     if (mode === "upscale_show" && keyOf(upscaleDir) === keyOf(upscaleSrtDir)) return setError("The two folders must be different: both videos have the same file name.");
     setError(null);
-    const base = { showName, sheetUrl, folderUrl, mode, style, ...(r.episodes ? { episodes: r.episodes } : { episodeFrom: r.episodeFrom, episodeTo: r.episodeTo }), parallel: upscale ? MAX_UPSCALE_PARALLEL : parallel, alsoSrt, redo };
+    if (copyOn && (mode === "show" || mode === "upscale_show") && (!copyUrl.trim() || !copyDir.trim())) return setError("Fill in the copy folder link and the new folder's name, or switch the copy off.");
+    const copy = copyOn ? { copyUrl, copyProject, copyDir } : {};
+    const base = { ...copy, showName, sheetUrl, folderUrl, mode, style, ...(r.episodes ? { episodes: r.episodes } : { episodeFrom: r.episodeFrom, episodeTo: r.episodeTo }), parallel: upscale ? MAX_UPSCALE_PARALLEL : parallel, alsoSrt, redo };
     const err = await onCreate(
       mode === "show" ? { ...base, finalDir, nameFormat, kbps: Number(kbps), crop16x9, saveStyle }
         : upscale ? { ...base, alsoSrt: mode === "upscale_show", upscaleDir, upscaleSrtDir, upscaleNameFormat, crop16x9, saveStyle }
@@ -286,6 +308,33 @@ export function NewJobForm({ workspaceId, shows, onCreate, isCreating, workerCon
             <Input id="sub-folder" value={folderUrl} onChange={(e) => setFolderUrl(e.target.value)} placeholder="https://drive.google.com/drive/folders/…" required />
           </div>
         </div>
+
+        {(mode === "show" || mode === "upscale_show") && (
+          <div className="rounded-theme bg-surface-muted p-3">
+            <ToggleSwitch checked={copyOn} onChange={toggleCopy} label="Also copy the finished files to another Drive folder" description="For example the Studio drive: Shows / project / your folder." />
+            {copyOn && (
+              <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <div className="sm:col-span-2">
+                  <label className={label} htmlFor="sub-copyurl">Shows folder link</label>
+                  <Input id="sub-copyurl" value={copyUrl} onChange={(e) => setCopyUrl(e.target.value)} placeholder="https://drive.google.com/drive/folders/…" required />
+                </div>
+                <div>
+                  <label className={label} htmlFor="sub-copyproject">Project folder name</label>
+                  <Input id="sub-copyproject" value={copyProject} onChange={(e) => setCopyProject(e.target.value)} placeholder={showName || "Same as the show name"} />
+                  <p className="mt-1 text-[11px] text-foreground-muted">Empty = the show name. The folder must already exist.</p>
+                </div>
+                <div>
+                  <label className={label} htmlFor="sub-copydir">New folder inside the project</label>
+                  <Input id="sub-copydir" value={copyDir} onChange={(e) => setCopyDir(e.target.value)} placeholder="SRT" required />
+                  <p className="mt-1 text-[11px] text-foreground-muted">Made if it isn&apos;t there.</p>
+                </div>
+                <p className="text-[11px] text-foreground-muted sm:col-span-2">
+                  Copies go to: Shows / {copyProject.trim() || showName.trim() || "project"} / {copyDir.trim() || "folder"}. Add feedo-subtitle-worker@creative-studio-176c0.iam.gserviceaccount.com to that Shared drive as Content manager.
+                </p>
+              </div>
+            )}
+          </div>
+        )}
 
         {(burned || upscale) && (
           <div>

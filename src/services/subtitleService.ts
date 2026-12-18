@@ -32,6 +32,10 @@ export interface NewSubtitleJob {
   crop16x9?: boolean;
   /** Make the chosen look the show's default. */
   saveStyle?: boolean;
+  /** Modes "show" and "upscale_show": also copy the finished files into <copyUrl>/<copyProject or show name>/<copyDir>. */
+  copyUrl?: string;
+  copyProject?: string;
+  copyDir?: string;
   /** Modes "upscale" and "upscale_show". */
   upscaleDir?: string;
   upscaleSrtDir?: string;
