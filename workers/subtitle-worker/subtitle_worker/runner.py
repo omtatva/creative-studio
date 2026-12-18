@@ -94,7 +94,7 @@ def check_can_write(store: Store, cfg: dict, idx: Index) -> None:
         return
     targets = [idx.final_dir_id or idx.root_id] + ([idx.upscale_dir_id or idx.root_id] if upscale_dir(cfg) else [])
     if not all(can_add(t) for t in dict.fromkeys(targets)):
-        raise RuntimeError(f'Feedo cannot put files into the show folder. Switch on "Save the finished files in another Drive folder instead", or share the show folder with {SA_HINT} (Content manager).')
+        raise RuntimeError(f'Feedo cannot save into the show folder (it must be in a Shared drive shared with {SA_HINT} as Content manager). Switch on "Save the finished files in another Drive folder instead".')
 
 
 def build_index(store: Store, cfg: dict, final_dir_name: str = ep.DEFAULT_FINAL_DIR) -> Index:

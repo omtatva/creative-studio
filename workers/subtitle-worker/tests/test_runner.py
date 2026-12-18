@@ -567,7 +567,7 @@ class TwoAccounts:
         fid = url.split("/files/")[-1].split("/")[0] if "/files/" in url else url.rsplit("/", 1)[-1]
         if who not in self.sees.get(fid, ()):
             return Answer(404, {})
-        return Answer(200, {"sheets": [{"properties": {"title": who}}], "capabilities": {"canAddChildren": who == "sa"}})
+        return Answer(200, {"sheets": [{"properties": {"title": who}}], "capabilities": {"canAddChildren": who == "sa"}, **({} if fid.startswith("mydrive") else {"driveId": "shared"})})
 
 
 class Answer:
@@ -606,6 +606,10 @@ class PersonsDrive(unittest.TestCase):
         store.ensure_folder("f", "SRT")
         self.assertEqual({c[2] for c in session.calls if c[0] != "GET"}, {"sa"})
         self.assertEqual([c[2] for c in session.calls if c[1] in ("f", "mine")], ["sa", "sa"])
+
+    def test_a_my_drive_folder_cannot_take_uploads_even_when_the_worker_may_edit_it(self):
+        store, _ = self.store({"mydrive-show": ("sa",)})
+        self.assertFalse(store.can_add("mydrive-show"))
 
     def test_token_is_asked_for_once_and_again_after_it_expires(self):
         asked, now = [], [1000.0]

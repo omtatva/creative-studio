@@ -161,14 +161,15 @@ class GoogleStore:
             os.unlink(path)
 
     def can_add(self, folder_id: str) -> bool:
-        """Whether the worker's own account may put files into this folder."""
+        """Whether the worker's own account may put files into this folder: it must be allowed to, and the folder must be in a Shared drive (driveId),
+        because a service account has no storage of its own and Drive refuses its uploads into a My Drive folder even when it may edit it."""
         try:
-            body = self._req("GET", f"{DRIVE}/files/{folder_id}", params={"fields": "capabilities/canAddChildren", "supportsAllDrives": "true"}).json()
+            body = self._req("GET", f"{DRIVE}/files/{folder_id}", params={"fields": "driveId,capabilities/canAddChildren", "supportsAllDrives": "true"}).json()
         except GoogleError as e:
             if e.status in (403, 404):
                 return False
             raise
-        return bool(body.get("capabilities", {}).get("canAddChildren"))
+        return bool(body.get("driveId") and body.get("capabilities", {}).get("canAddChildren"))
 
     def ensure_folder(self, parent_id: str, name: str) -> str:
         """A folder path under parent ('Final Video/SRT' makes or reuses each level)."""
