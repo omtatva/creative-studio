@@ -74,16 +74,25 @@ def child_folder(store: Store, parent_id: str, name: str) -> DriveItem | None:
     return next((it for it in store.list_children(parent_id) if it.is_folder and plain(it.name) == plain(name)), None)
 
 
-def save_project(store: Store, cfg: dict) -> str | None:
-    """The project folder the finals go into (<folder>/<project>/<dir>). It is made by the team, never by the worker: a typo must not start a second
-    project. Looked up before any work starts, so a wrong name costs nothing."""
+def save_project(store: Store, cfg: dict, make: bool = False, wait_s: float = 0, sleep: Callable[[float], None] = time.sleep) -> str | None:
+    """The project folder the finals go into (<folder>/<project>/<dir>): the one with that name, made if there is none. Only one task makes it
+    (make); the others wait for it, so a job never ends up with two."""
     to = cfg.get("saveTo")
     if not to:
         return None
+    can_add = getattr(store, "can_add", None)
+    if can_add is not None and not can_add(to["folderId"]):  # before any work: an upload there would be refused after it
+        raise RuntimeError(f"Feedo cannot save into that folder: it must be in a Shared drive shared with {SA_HINT} as Content manager.")
     found = child_folder(store, to["folderId"], to["project"])
+    if found is None and make:
+        return store.ensure_folder(to["folderId"], to["project"])
+    waited = 0.0
+    while found is None and waited < wait_s:
+        sleep(10)
+        waited += 10
+        found = child_folder(store, to["folderId"], to["project"])
     if found is None:
-        # Drive answers an empty list, not an error, for a folder the account cannot see
-        raise RuntimeError(f'No folder named "{to["project"]}" in the folder to save in. Check the name, and that that folder is shared with {SA_HINT} (Content manager).')
+        raise RuntimeError(f'No folder named "{to["project"]}" in the folder to save in.')
     return found.id
 
 
@@ -97,7 +106,7 @@ def check_can_write(store: Store, cfg: dict, idx: Index) -> None:
         raise RuntimeError(f'Feedo cannot save into the show folder (it must be in a Shared drive shared with {SA_HINT} as Content manager). Switch on "Save the finished files in another Drive folder instead".')
 
 
-def build_index(store: Store, cfg: dict, final_dir_name: str = ep.DEFAULT_FINAL_DIR) -> Index:
+def build_index(store: Store, cfg: dict, final_dir_name: str = ep.DEFAULT_FINAL_DIR, make_project: bool = False, wait_project_s: float = 0) -> Index:
     idx = Index(root_id=cfg["folderId"])
     rows = None
     named: list[str] = []
@@ -126,7 +135,7 @@ def build_index(store: Store, cfg: dict, final_dir_name: str = ep.DEFAULT_FINAL_
     # Our outputs are never taken for source videos: an upscaled Ep_7.mp4, or a subtitled final, would otherwise be the newest "EP 7" (a subtitled
     # final taken as the source got a second set of subtitles on top, 2026-12-11). Feedo lists every output folder of this show folder (skipDirs).
     skip = {d.id for d in (fd, ud) if d}
-    idx.save_project_id = save_project(store, cfg)
+    idx.save_project_id = save_project(store, cfg, make_project, wait_project_s)
     if idx.save_project_id:  # the finals live there, not in the show's finals folder (which stays skipped: older finals are not sources)
         made = child_folder(store, idx.save_project_id, cfg["saveTo"]["dir"])
         idx.final_dir_id = made.id if made else None
@@ -322,7 +331,7 @@ def run_task(store: Store, feedo, job_id: str, task_index: int, worker_id: str, 
         return 0
     try:
         name_pattern, final_dir_name = show_settings(cfg, name_pattern, final_dir_name)
-        idx = build_index(store, cfg, final_dir_name)
+        idx = build_index(store, cfg, final_dir_name, make_project=task_index == 0, wait_project_s=0 if task_index == 0 else 600)
         check_can_write(store, cfg, idx)
         if task_index == 0 and idx.save_project_id:
             idx.final_dir_id = store.ensure_folder(idx.save_project_id, cfg["saveTo"]["dir"])  # made once, up front: also shows that the worker may write there

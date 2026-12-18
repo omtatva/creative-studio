@@ -43,7 +43,7 @@ function outputLabel(o: SubtitleOutput, mode: SubtitleJob["mode"]): string {
 const mins = (s: number | undefined) => (s === undefined ? "–" : s >= 60 ? `${Math.floor(s / 60)}m ${Math.round(s % 60)}s` : `${Math.round(s)}s`);
 
 /** One job: progress, a short summary, and (when opened) every episode with its status and the reason if it was flagged. */
-export function JobCard({ job, episodes, isOpen, onToggle, onCancel }: { job: SubtitleJob; episodes: SubtitleEpisode[] | null; isOpen: boolean; onToggle: () => void; onCancel: () => void }) {
+export function JobCard({ job, episodes, isOpen, onToggle, onCancel, onRetry }: { job: SubtitleJob; episodes: SubtitleEpisode[] | null; isOpen: boolean; onToggle: () => void; onCancel: () => void; onRetry: () => void }) {
   const c = job.counts;
   const total = Math.max(1, c.total);
   const pct = (n: number) => `${(n / total) * 100}%`;
@@ -52,6 +52,7 @@ export function JobCard({ job, episodes, isOpen, onToggle, onCancel }: { job: Su
   const look = SUBTITLE_STYLES.find((s) => s.key === job.style)?.name ?? job.style;
   const live = job.status === "queued" || job.status === "running";
   const badge = JOB_BADGE[job.status];
+  const canRetry = !live && (job.mode === "show" || job.mode === "upscale_show") && (job.status === "failed" || c.failed + c.flagged > 0 || c.total === 0);
   const up = isUpscaleMode(job.mode);
   const into = job.saveTo ? ` · into ${job.mode === "upscale_show" ? `${job.saveTo.project}/${job.upscaleDir ?? "Upscaled"} and ` : ""}${job.saveTo.project}/${job.saveTo.dir}` : job.mode === "show" && job.finalDir ? ` · into ${job.finalDir}` : job.mode === "upscale_show" ? ` · into ${job.upscaleDir ?? "Upscaled"} and ${job.finalDir}` : job.mode === "upscale" && job.finalDir ? ` · into ${job.finalDir}` : "";
   const [proof, setProof] = useState<{ name: string; image: string | null; error?: string } | null>(null);
@@ -90,6 +91,7 @@ export function JobCard({ job, episodes, isOpen, onToggle, onCancel }: { job: Su
         <span><b className="font-semibold">{c.waiting}</b> waiting</span>
         {c.no_video > 0 && <span>{c.no_video} without a video</span>}
         {live && <button type="button" onClick={onCancel} className="ml-auto font-medium text-error hover:underline">Cancel</button>}
+        {canRetry && <button type="button" onClick={onRetry} className="ml-auto font-medium text-primary hover:underline">{c.failed + c.flagged > 0 ? "Retry failed" : "Retry"}</button>}
       </div>
       {job.message && <p className="mt-2 text-xs text-warning">{job.message}</p>}
 

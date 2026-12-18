@@ -279,14 +279,35 @@ class SaveTo(unittest.TestCase):
         runner.register_all(f, "J", cfg, runner.build_index(st, cfg), "EP {ep}")
         self.assertEqual({n: e["status"] for n, e in f.eps.items()}, {1: "ok", 2: "waiting"})
 
-    def test_a_missing_project_folder_stops_the_job_before_any_work(self):
+    def test_a_missing_project_folder_is_made_once(self):
         st, cfg = self.world()
-        cfg["saveTo"]["project"] = "Wrong Name"
+        cfg["saveTo"]["project"] = "New Show"
+        f, errors = self.run_job(st, cfg)
+        self.assertEqual(errors, [])
+        project = self.made(st, "SHOWS")["New Show"]
+        self.assertEqual(sorted(self.made(st, self.made(st, project)["SRT"])), ["EP 1.mp4", "EP 1.srt"])
+        self.run_job(st, cfg)  # a second job finds it, and makes no other
+        self.assertEqual(sorted(self.made(st, "SHOWS")), ["Heir in  Hiding", "New Show"])
+
+    def test_the_other_tasks_wait_for_the_project_folder_instead_of_making_it(self):
+        st, cfg = self.world()
+        cfg["saveTo"]["project"] = "New Show"
+        waits = []
+
+        def appears(seconds):
+            waits.append(seconds)
+            st.children["SHOWS"].append(item("new", "New Show", FOLDER, 0))
+
+        self.assertEqual(runner.save_project(st, cfg, make=False, wait_s=600, sleep=appears), "new")
+        self.assertEqual((len(waits), [i.name for i in st.children["SHOWS"]]), (1, ["Heir in  Hiding", "New Show"]))
+
+    def test_a_folder_the_worker_cannot_save_into_stops_the_job_before_any_work(self):
+        st, cfg = self.world()
+        st.can_add = lambda folder_id: False
         pipe = FakePipeline()
         f, errors = self.run_job(st, cfg, pipe)
         self.assertEqual((pipe.calls, st.uploads, f.eps), ([], [], {}))
-        self.assertIn('No folder named "Wrong Name"', errors[0])
-        self.assertEqual(list(self.made(st, "SHOWS")), ["Heir in  Hiding"])
+        self.assertIn("cannot save into that folder", errors[0])
 
     def test_finals_are_never_taken_for_source_videos(self):
         st, cfg = self.world()

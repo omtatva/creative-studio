@@ -9,7 +9,7 @@ import { ToggleSwitch } from "@/components/ui/ToggleSwitch";
 import { DriveConnection } from "@/components/subtitles/DriveConnection";
 import { cn } from "@/lib/utils/cn";
 import { formatEpisodeList, parseEpisodeList } from "@/lib/utils/episodeList";
-import { SUBTITLE_MODES, SUBTITLE_STYLES, UPSCALE_DEFAULTS, isUpscaleMode, type SubtitleMode, type SubtitlePreview, type SubtitleShow, type SubtitleStyle } from "@/types/subtitle.types";
+import { SUBTITLE_MODES, SUBTITLE_STYLES, UPSCALE_DEFAULTS, isUpscaleMode, type SubtitleJob, type SubtitleMode, type SubtitlePreview, type SubtitleShow, type SubtitleStyle } from "@/types/subtitle.types";
 import { createSubtitlePreview, getSubtitlePreview, type NewSubtitleJob } from "@/services/subtitleService";
 
 const LOOK_SAMPLE: Record<SubtitleStyle, string> = {
@@ -22,6 +22,8 @@ const label = "mb-1 block text-xs font-medium text-foreground-muted";
 const NAME_FORMAT_RE = /^[^{}/\\]*\{ep(?::0[1-4]d)?\}[^{}/\\]*$/;
 const DEFAULTS = { finalDir: "Final with SRT", nameFormat: "EP {ep}", kbps: "1800", crop16x9: false };
 const keyOf = (name: string) => name.trim().replace(/\s+/g, " ").toLowerCase();
+/** An earlier job to run again: the form is filled from it. `episodes` empty = everything it asked for; `elsewhere` = its folder could not be written to. */
+export interface JobRetry { nonce: number; job: SubtitleJob; episodes: number[]; elsewhere: boolean }
 const MAX_PARALLEL = 20;
 const MAX_UPSCALE_PARALLEL = 5;
 
@@ -37,13 +39,14 @@ function exampleName(fmt: string, n = 7): string | null {
  * run on the GPU worker: the AI-enhanced video into "Upscaled", and with subtitles also the subtitled copy and the .srt into "Upscaled + SRT".
  * The server checks everything again.
  */
-export function NewJobForm({ workspaceId, shows, onCreate, isCreating, workerConfigured, upscaleConfigured }: {
+export function NewJobForm({ workspaceId, shows, onCreate, isCreating, workerConfigured, upscaleConfigured, retry }: {
   workspaceId: string | null;
   shows: SubtitleShow[];
   onCreate: (job: Omit<NewSubtitleJob, "workspaceId">) => Promise<string | null>;
   isCreating: boolean;
   workerConfigured: boolean;
   upscaleConfigured: boolean;
+  retry?: JobRetry | null;
 }) {
   const [showName, setShowName] = useState("");
   const [sheetUrl, setSheetUrl] = useState("");
@@ -107,6 +110,42 @@ export function NewJobForm({ workspaceId, shows, onCreate, isCreating, workerCon
     setSaveUrl(`https://drive.google.com/drive/folders/${lastSaveTo.folderId}`);
     setSaveDir(lastSaveTo.dir);
   }, [saveElsewhere, saveUrl, lastSaveTo]);
+
+  useEffect(() => {
+    if (!retry) return;
+    const { job, episodes, elsewhere } = retry;
+    filledFor.current = shows.find((s) => keyOf(s.name) === keyOf(job.showName))?.id ?? null;   // the job's settings, not the show's saved ones
+    setShowName(job.showName);
+    setSheetUrl(`https://docs.google.com/spreadsheets/d/${job.sheetId}/edit`);
+    setFolderUrl(`https://drive.google.com/drive/folders/${job.folderId}`);
+    const listed = episodes.length ? episodes : job.episodes;
+    setPick(!!listed);
+    setList(listed ? formatEpisodeList(listed) : "");
+    setFrom(String(job.episodeFrom ?? ""));
+    setTo(String(job.episodeTo ?? ""));
+    setMode(job.mode);
+    setStyle(job.style);
+    if (job.mode === "show") {
+      if (job.finalDir) setFinalDir(job.finalDir);
+      if (job.nameFormat) setNameFormat(job.nameFormat);
+    } else {
+      if (job.finalDir) setUpscaleSrtDir(job.finalDir);
+      if (job.upscaleDir) setUpscaleDir(job.upscaleDir);
+      if (job.nameFormat) setUpscaleNameFormat(job.nameFormat);
+    }
+    if (job.kbps) setKbps(String(job.kbps));
+    setCrop16x9(job.crop16x9 === true);
+    setAlsoSrt(job.alsoSrt);
+    setRedo(false);
+    setSaveElsewhere(job.saveTo || elsewhere ? true : null);
+    if (job.saveTo) {
+      setSaveUrl(`https://drive.google.com/drive/folders/${job.saveTo.folderId}`);
+      setSaveProject(job.saveTo.project);
+      setSaveDir(job.saveTo.dir);
+    }
+    setError(null);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- once per press of Retry
+  }, [retry?.nonce]);
 
   const upscale = isUpscaleMode(mode);
   const maxParallel = upscale ? MAX_UPSCALE_PARALLEL : MAX_PARALLEL;
@@ -189,6 +228,7 @@ export function NewJobForm({ workspaceId, shows, onCreate, isCreating, workerCon
         <CardTitle>New job</CardTitle>
       </CardHeader>
       <form onSubmit={submit} className="flex flex-col gap-5">
+        {retry && <p role="status" className="rounded-theme bg-primary/10 px-3 py-2 text-xs text-foreground">Filled from the earlier job of {retry.job.showName}. Check the folders, then press Start job.</p>}
         <div>
           <p className="mb-2 text-xs font-semibold uppercase tracking-wide text-foreground-muted">What to make</p>
           <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
@@ -324,7 +364,7 @@ export function NewJobForm({ workspaceId, shows, onCreate, isCreating, workerCon
                 <div>
                   <label className={label} htmlFor="sub-saveproject">Project folder name</label>
                   <Input id="sub-saveproject" value={saveProject} onChange={(e) => setSaveProject(e.target.value)} placeholder={showName || "Same as the show name"} />
-                  <p className="mt-1 text-[11px] text-foreground-muted">Empty = the show name. The folder must already exist.</p>
+                  <p className="mt-1 text-[11px] text-foreground-muted">Empty = the show name. Made if it isn&apos;t there, so check the spelling.</p>
                 </div>
                 <div>
                   <label className={label} htmlFor="sub-savedir">New folder inside the project</label>

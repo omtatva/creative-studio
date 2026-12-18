@@ -135,3 +135,7 @@ DEPLOYED 2026-12-18:
 asia-south1-docker.pkg.dev/creative-studio-176c0/feedo/subtitle-worker@sha256:3dfed9562d88b2b2cd56cfa08e5b1194242943c303a2965db61c05b8d8c00ec4
 asia-southeast1-docker.pkg.dev/creative-studio-176c0/feedo/upscale-worker@sha256:093db75c2c387c294dc35ddcb92769713b9b6fd1ba80e95e0c84eddde500816b
 (builder grants removed and checked).
+
+## Fixes after the first Connect Drive runs (subtitle-worker v9, upscale-worker v8)
+No row for the show/episodes: the job fails with the reason (every tab is looked at). A My Drive show folder is refused before any work. The
+project folder under the save folder is made if missing (task 0 only; other tasks wait). Web: "Retry failed" fills the form from the job.
