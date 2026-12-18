@@ -542,12 +542,12 @@ class Runner(unittest.TestCase):
         self.assertEqual(st.uploads, [])
         self.assertIs(f.preview, r)
 
-    def test_preview_without_any_video_says_so(self):
+    def test_preview_for_episodes_the_sheet_does_not_have_says_so(self):
         st, cfg = make_world(mode="show", episodes=(40, 41))
         f = FakeFeedo(cfg)
         r = runner.run_preview(st, f, "P1", pipeline=FakePipeline())
         self.assertFalse(r["ok"])
-        self.assertIn("No episode in the range has a video", f.preview["error"])
+        self.assertIn("no row for the episode numbers asked for", f.preview["error"])
 
 
 class TwoAccounts:
@@ -637,6 +637,37 @@ class PersonsDrive(unittest.TestCase):
             runner.check_can_write(ReadOnly(), {"mode": "show"}, idx)
         idx.save_project_id = "project"
         runner.check_can_write(ReadOnly(), {"mode": "show", "saveTo": {}}, idx)
+
+
+class SheetRows(unittest.TestCase):
+    HEAD = ["Show Name", "Episode", "Script Link"]
+    LINK = "https://docs.google.com/document/d/abcdefghijklmnopqrst/edit"
+
+    def index(self, tabs, show="His Until Death", first=1, last=1):
+        class Store:
+            def sheet_tabs(_, sheet_id):
+                return list(tabs)
+
+            def sheet_values(_, sheet_id, tab):
+                return tabs[tab]
+
+            def list_children(_, folder_id):
+                return []
+
+        cfg = {"folderId": "f", "sheetId": "s", "showName": show, "episodeFrom": first, "episodeTo": last, "mode": "show"}
+        return runner.build_index(Store(), cfg)
+
+    def test_the_show_is_found_on_a_later_tab(self):
+        idx = self.index({"A": [self.HEAD, ["Other", "1", self.LINK]], "B": [self.HEAD, ["His until death", "1", self.LINK]]})
+        self.assertEqual(list(idx.rows), [1])
+
+    def test_a_show_that_is_not_in_the_sheet_is_said_with_the_names_that_are(self):
+        with self.assertRaisesRegex(RuntimeError, 'No row in the sheet has "His Until Death".*The sheet has: Other'):
+            self.index({"A": [self.HEAD, ["Other", "1", self.LINK]]})
+
+    def test_episodes_that_are_not_in_the_sheet_are_said(self):
+        with self.assertRaisesRegex(RuntimeError, "no row for the episode numbers asked for"):
+            self.index({"A": [self.HEAD, ["His Until Death", "1", self.LINK]]}, first=40, last=41)
 
 
 class FakeResponse:

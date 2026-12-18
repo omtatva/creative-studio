@@ -63,19 +63,35 @@ def _find(keys: dict[str, int], exact: tuple[str, ...], contains: str | None = N
     return None
 
 
+def _header(rows: list[list[object]]) -> tuple[int, dict[str, int]] | None:
+    """The row with the episode and script headings, among the first ones."""
+    for i, row in enumerate(rows[:12]):
+        keys = {_key(str(c)): j for j, c in enumerate(row) if _key(str(c))}
+        if _find(keys, _EPISODE_KEYS) is not None and _find(keys, ("scriptlink", "script"), "script") is not None:
+            return i, keys
+    return None
+
+
+def show_names(rows: list[list[object]]) -> list[str]:
+    """The names in the "Show Name" column of one tab, for telling a person what the sheet does have."""
+    head = _header(rows)
+    if head is None:
+        return []
+    c_show = _find(head[1], ("showname", "show"))
+    if c_show is None:
+        return []
+    return list(dict.fromkeys(n for row in rows[head[0] + 1:] if c_show < len(row) and (n := str(row[c_show]).strip())))
+
+
 def parse_tracker(rows: list[list[object]], show_name: str) -> list[TrackerRow] | None:
     """Rows of one tab -> this show's episodes, or None when the tab has no episode + script columns in its first rows.
 
     Only two columns are needed: the episode ("Episode", "Episode No.", "EP", "Chapter"...) and the script link (any heading containing "script").
     A "Show Name" column, when there is one, keeps only this show's rows; an "Episode Duration" column, when there is one, enables the length check."""
-    header_at, cols = None, {}
-    for i, row in enumerate(rows[:12]):
-        keys = {_key(str(c)): j for j, c in enumerate(row) if _key(str(c))}
-        if _find(keys, _EPISODE_KEYS) is not None and _find(keys, ("scriptlink", "script"), "script") is not None:
-            header_at, cols = i, keys
-            break
-    if header_at is None:
+    head = _header(rows)
+    if head is None:
         return None
+    header_at, cols = head
     c_ep = _find(cols, _EPISODE_KEYS)
     c_script = _find(cols, ("scriptlink", "script"), "script")
     c_show = _find(cols, ("showname", "show"))

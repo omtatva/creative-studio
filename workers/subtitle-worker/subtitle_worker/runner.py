@@ -12,7 +12,7 @@ from typing import Callable
 
 from . import episodes as ep
 from . import pipeline as default_pipeline
-from .sheet import TrackerRow, parse_tracker
+from .sheet import TrackerRow, parse_tracker, show_names
 from .store import DriveItem, Store
 
 HEARTBEAT_S = 120
@@ -100,13 +100,24 @@ def check_can_write(store: Store, cfg: dict, idx: Index) -> None:
 def build_index(store: Store, cfg: dict, final_dir_name: str = ep.DEFAULT_FINAL_DIR) -> Index:
     idx = Index(root_id=cfg["folderId"])
     rows = None
+    named: list[str] = []
     for tab in store.sheet_tabs(cfg["sheetId"]):
-        rows = parse_tracker(store.sheet_values(cfg["sheetId"], tab), cfg["showName"])
-        if rows is not None:
+        values = store.sheet_values(cfg["sheetId"], tab)
+        found = parse_tracker(values, cfg["showName"])
+        if found is None:
+            continue
+        rows = found
+        if rows:  # a tab without this show is not the end: it may be on a later one
             break
+        named += show_names(values)
     if rows is None:
         raise RuntimeError("The sheet has no tab with an episode column and a script link column in its first rows.")
     idx.rows = {r.episode: r for r in rows if in_scope(cfg, r.episode)}
+    if not idx.rows:  # say so now: with nothing to register the job would sit "queued" for ever
+        if not rows and named:
+            has = ", ".join(list(dict.fromkeys(named))[:6])
+            raise RuntimeError(f'No row in the sheet has "{cfg["showName"]}" in the Show Name column. The sheet has: {has}.')
+        raise RuntimeError(f'The sheet has no row for the episode numbers asked for ({cfg["showName"]}). Check the Episode column.')
     fd = ep.find_final_dir(store, idx.root_id, final_dir_name)
     idx.final_dir_id = fd.id if fd else None
     ud_name = upscale_dir(cfg)
