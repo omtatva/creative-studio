@@ -108,3 +108,12 @@ The blur came from the two x264 encodes (detail kept: intermediate 0.84, final 0
 both, veryfast final, unsharp 0.25 on the picture before subtitles (measured 1.30 on a 6 s clip, same size).
 DEPLOYED 2026-12-13: asia-southeast1-docker.pkg.dev/creative-studio-176c0/feedo/upscale-worker@sha256:ef8598a608ab8c33a5e191355ce7fc898204e0800b73b8019259ee02836f51aa
 (builder grants removed and checked).
+
+## Extra copy of the finals into another folder (subtitle-worker v6, upscale-worker v5)
+Job form: "Also copy the finished files to another Drive folder" -> <Shows folder>/<project>/<folder>. The project folder must exist
+(else the job stops before processing); the folder inside it is made by the worker. Share the Shows folder with the worker's service
+account (Content manager).
+DEPLOYED 2026-12-18:
+asia-south1-docker.pkg.dev/creative-studio-176c0/feedo/subtitle-worker@sha256:353d16c7a6e2a775e652b153a1aed7f31513fdc3a5940e0567139ea977cd9797
+asia-southeast1-docker.pkg.dev/creative-studio-176c0/feedo/upscale-worker@sha256:f6e7576ad11ae1c80a7ac7c997a6ae55a23ca01106ef3bb102819eaa3ca7ed1f
+(builder grants removed and checked).
