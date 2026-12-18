@@ -97,7 +97,7 @@ const { db, state, check, mkUser, mkWorkspace, purge } = L;
   await C.completeEpisode(db, job2.id, "ep_10", cl.claimId, { status: "ok" });
   const fin = await C.getJob(db, job2.id);
   check("job turns done when nothing is waiting or running (no_video does not hold it open)", [fin.status, fin.counts.ok, fin.counts.no_video], ["done", 1, 1]);
-  check("worker config exposes only what the worker needs", Object.keys(await C.workerConfig(db, job2.id)).sort().join(","), "alsoSrt,copyTo,crop16x9,episodeFrom,episodeTo,episodes,finalDir,folderId,kbps,mode,nameFormat,parallel,redo,sheetId,showName,skipDirs,status,style,upscaleDir");
+  check("worker config exposes only what the worker needs", Object.keys(await C.workerConfig(db, job2.id)).sort().join(","), "alsoSrt,saveTo,crop16x9,episodeFrom,episodeTo,episodes,finalDir,folderId,kbps,mode,nameFormat,parallel,redo,sheetId,showName,skipDirs,status,style,upscaleDir");
 
   check("job list for a workspace is newest first and scoped to it", [(await C.listJobs(db, W)).map((j) => j.id), (await C.listJobs(db, "some-other-workspace")).length], [[job2.id, J], 0]);
   // ---- SRT mode ("show"): show settings

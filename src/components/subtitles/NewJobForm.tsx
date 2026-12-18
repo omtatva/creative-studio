@@ -61,10 +61,10 @@ export function NewJobForm({ workspaceId, shows, onCreate, isCreating, workerCon
   const [upscaleSrtDir, setUpscaleSrtDir] = useState(UPSCALE_DEFAULTS.upscaleSrtDir);
   const [upscaleNameFormat, setUpscaleNameFormat] = useState(UPSCALE_DEFAULTS.upscaleNameFormat);
   const [saveStyle, setSaveStyle] = useState(true);
-  const [copyOn, setCopyOn] = useState(false);
-  const [copyUrl, setCopyUrl] = useState("");
-  const [copyProject, setCopyProject] = useState("");
-  const [copyDir, setCopyDir] = useState("SRT");
+  const [saveElsewhere, setSaveElsewhere] = useState(false);
+  const [saveUrl, setSaveUrl] = useState("");
+  const [saveProject, setSaveProject] = useState("");
+  const [saveDir, setSaveDir] = useState("SRT");
   const [parallel, setParallel] = useState(5);
   const [alsoSrt, setAlsoSrt] = useState(false);
   const [redo, setRedo] = useState(false);
@@ -87,23 +87,23 @@ export function NewJobForm({ workspaceId, shows, onCreate, isCreating, workerCon
     if (saved.upscaleSrtDir) setUpscaleSrtDir(saved.upscaleSrtDir);
     if (saved.upscaleNameFormat) setUpscaleNameFormat(saved.upscaleNameFormat);
     if (saved.style) setStyle(saved.style);
-    setCopyOn(!!saved.copyTo);
-    setCopyProject(saved.copyTo?.project ?? "");
-    if (saved.copyTo) {
-      setCopyUrl(`https://drive.google.com/drive/folders/${saved.copyTo.folderId}`);
-      setCopyDir(saved.copyTo.dir);
+    setSaveElsewhere(!!saved.saveTo);
+    setSaveProject(saved.saveTo?.project ?? "");
+    if (saved.saveTo) {
+      setSaveUrl(`https://drive.google.com/drive/folders/${saved.saveTo.folderId}`);
+      setSaveDir(saved.saveTo.dir);
     }
     if (saved.sheetId) setSheetUrl((cur) => cur || `https://docs.google.com/spreadsheets/d/${saved.sheetId}/edit`);
     if (saved.folderId) setFolderUrl((cur) => cur || `https://drive.google.com/drive/folders/${saved.folderId}`);
   }, [saved]);
 
   // The destination folder (Studio "Shows") is the same for every show, so the last one used is offered when the copy is switched on.
-  const lastCopy = shows.filter((s) => s.copyTo).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))[0]?.copyTo;
-  const toggleCopy = (on: boolean) => {
-    setCopyOn(on);
-    if (on && !copyUrl && lastCopy) {
-      setCopyUrl(`https://drive.google.com/drive/folders/${lastCopy.folderId}`);
-      setCopyDir(lastCopy.dir);
+  const lastSaveTo = shows.filter((s) => s.saveTo).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))[0]?.saveTo;
+  const toggleSaveElsewhere = (on: boolean) => {
+    setSaveElsewhere(on);
+    if (on && !saveUrl && lastSaveTo) {
+      setSaveUrl(`https://drive.google.com/drive/folders/${lastSaveTo.folderId}`);
+      setSaveDir(lastSaveTo.dir);
     }
   };
 
@@ -164,9 +164,9 @@ export function NewJobForm({ workspaceId, shows, onCreate, isCreating, workerCon
     if (upscale && !exampleName(upscaleNameFormat)) return setError("The file name needs exactly one {ep} (or {ep:02d}), for example: Ep_{ep}.");
     if (mode === "upscale_show" && keyOf(upscaleDir) === keyOf(upscaleSrtDir)) return setError("The two folders must be different: both videos have the same file name.");
     setError(null);
-    if (copyOn && (mode === "show" || mode === "upscale_show") && (!copyUrl.trim() || !copyDir.trim())) return setError("Fill in the copy folder link and the new folder's name, or switch the copy off.");
-    const copy = copyOn ? { copyUrl, copyProject, copyDir } : {};
-    const base = { ...copy, showName, sheetUrl, folderUrl, mode, style, ...(r.episodes ? { episodes: r.episodes } : { episodeFrom: r.episodeFrom, episodeTo: r.episodeTo }), parallel: upscale ? MAX_UPSCALE_PARALLEL : parallel, alsoSrt, redo };
+    if (saveElsewhere && (mode === "show" || mode === "upscale_show") && (!saveUrl.trim() || !saveDir.trim())) return setError("Fill in the other folder's link and the new folder's name, or switch that option off.");
+    const elsewhere = saveElsewhere ? { saveUrl, saveProject, saveDir } : {};
+    const base = { ...elsewhere, showName, sheetUrl, folderUrl, mode, style, ...(r.episodes ? { episodes: r.episodes } : { episodeFrom: r.episodeFrom, episodeTo: r.episodeTo }), parallel: upscale ? MAX_UPSCALE_PARALLEL : parallel, alsoSrt, redo };
     const err = await onCreate(
       mode === "show" ? { ...base, finalDir, nameFormat, kbps: Number(kbps), crop16x9, saveStyle }
         : upscale ? { ...base, alsoSrt: mode === "upscale_show", upscaleDir, upscaleSrtDir, upscaleNameFormat, crop16x9, saveStyle }
@@ -244,7 +244,7 @@ export function NewJobForm({ workspaceId, shows, onCreate, isCreating, workerCon
               <div>
                 <label className={label} htmlFor="sub-final">Finals folder name</label>
                 <Input id="sub-final" value={finalDir} onChange={(e) => setFinalDir(e.target.value)} placeholder="Final with SRT" required />
-                <p className="mt-1 text-[11px] text-foreground-muted">Inside the show folder. A folder in a folder: Final Video/SRT</p>
+                <p className="mt-1 text-[11px] text-foreground-muted">{saveElsewhere ? "Not used: the files go to the other Drive folder below." : "Inside the show folder. A folder in a folder: Final Video/SRT"}</p>
               </div>
               <div>
                 <label className={label} htmlFor="sub-name">File name</label>
@@ -289,7 +289,7 @@ export function NewJobForm({ workspaceId, shows, onCreate, isCreating, workerCon
                 </p>
               </div>
             </div>
-            <p className="mt-1 text-[11px] text-foreground-muted">Folders are inside the show folder.</p>
+            <p className="mt-1 text-[11px] text-foreground-muted">Folders are inside the show folder.{saveElsewhere && mode === "upscale_show" ? " The Upscaled + SRT folder is not used: those files go to the other Drive folder below." : ""}</p>
             <div className="mt-3 flex flex-wrap gap-x-5 gap-y-1 text-xs text-foreground-muted">
               <span className="inline-flex items-center gap-1"><Sparkles className="h-3.5 w-3.5" /> AI enhance: Vmake-like, the same for every episode</span>
               <span className="inline-flex items-center gap-1"><FileVideo className="h-3.5 w-3.5" /> 1080x1080, about 480 MB (under 500 MB)</span>
@@ -311,25 +311,25 @@ export function NewJobForm({ workspaceId, shows, onCreate, isCreating, workerCon
 
         {(mode === "show" || mode === "upscale_show") && (
           <div className="rounded-theme bg-surface-muted p-3">
-            <ToggleSwitch checked={copyOn} onChange={toggleCopy} label="Also copy the finished files to another Drive folder" description="For example the Studio drive: Shows / project / your folder." />
-            {copyOn && (
+            <ToggleSwitch checked={saveElsewhere} onChange={toggleSaveElsewhere} label="Save the finished files in another Drive folder instead" description="Only there, not in the finals folder. For example the Studio drive: Shows / project / your folder." />
+            {saveElsewhere && (
               <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2">
                 <div className="sm:col-span-2">
-                  <label className={label} htmlFor="sub-copyurl">Shows folder link</label>
-                  <Input id="sub-copyurl" value={copyUrl} onChange={(e) => setCopyUrl(e.target.value)} placeholder="https://drive.google.com/drive/folders/…" required />
+                  <label className={label} htmlFor="sub-saveurl">Shows folder link</label>
+                  <Input id="sub-saveurl" value={saveUrl} onChange={(e) => setSaveUrl(e.target.value)} placeholder="https://drive.google.com/drive/folders/…" required />
                 </div>
                 <div>
-                  <label className={label} htmlFor="sub-copyproject">Project folder name</label>
-                  <Input id="sub-copyproject" value={copyProject} onChange={(e) => setCopyProject(e.target.value)} placeholder={showName || "Same as the show name"} />
+                  <label className={label} htmlFor="sub-saveproject">Project folder name</label>
+                  <Input id="sub-saveproject" value={saveProject} onChange={(e) => setSaveProject(e.target.value)} placeholder={showName || "Same as the show name"} />
                   <p className="mt-1 text-[11px] text-foreground-muted">Empty = the show name. The folder must already exist.</p>
                 </div>
                 <div>
-                  <label className={label} htmlFor="sub-copydir">New folder inside the project</label>
-                  <Input id="sub-copydir" value={copyDir} onChange={(e) => setCopyDir(e.target.value)} placeholder="SRT" required />
+                  <label className={label} htmlFor="sub-savedir">New folder inside the project</label>
+                  <Input id="sub-savedir" value={saveDir} onChange={(e) => setSaveDir(e.target.value)} placeholder="SRT" required />
                   <p className="mt-1 text-[11px] text-foreground-muted">Made if it isn&apos;t there.</p>
                 </div>
                 <p className="text-[11px] text-foreground-muted sm:col-span-2">
-                  Copies go to: Shows / {copyProject.trim() || showName.trim() || "project"} / {copyDir.trim() || "folder"}. Share that Shows folder with feedo-subtitle-worker@creative-studio-176c0.iam.gserviceaccount.com (Content manager).
+                  Files go only to: Shows / {saveProject.trim() || showName.trim() || "project"} / {saveDir.trim() || "folder"}. Share that Shows folder with feedo-subtitle-worker@creative-studio-176c0.iam.gserviceaccount.com (Content manager).
                 </p>
               </div>
             )}

@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import type { Firestore } from "firebase-admin/firestore";
 import type {
-  SubtitleCopyTo, SubtitleCounts, SubtitleEpisode, SubtitleEpisodeStatus, SubtitleGrade, SubtitleJob, SubtitleMode, SubtitleOutput, SubtitlePreview, SubtitleShow, SubtitleShowSettings, SubtitleStyle,
+  SubtitleSaveTo, SubtitleCounts, SubtitleEpisode, SubtitleEpisodeStatus, SubtitleGrade, SubtitleJob, SubtitleMode, SubtitleOutput, SubtitlePreview, SubtitleShow, SubtitleShowSettings, SubtitleStyle,
   SubtitleUpscaleSettings,
 } from "../../types/subtitle.types";
 
@@ -82,8 +82,8 @@ export interface JobInput {
   crop16x9: boolean;
   /** Upscale + SRT: the folder of the clean upscaled video. */
   upscaleDir: string | null;
-  /** Modes "show" and "upscale_show": also copy the finished files elsewhere. */
-  copyTo: SubtitleCopyTo | null;
+  /** Modes "show" and "upscale_show": save the finals here instead of the finals folder. */
+  saveTo: SubtitleSaveTo | null;
 }
 
 /** Same rule as the worker: exactly one {ep} or {ep:0Nd}, nothing else to fill in, no folders. */
@@ -110,14 +110,14 @@ export function validateUpscaleSettings(body: Record<string, unknown>): { ok: tr
   return { ok: true, value: { upscaleDir, upscaleSrtDir, upscaleNameFormat } };
 }
 
-/** The extra-copy destination, checked. No link = no copy. An empty project name means the show's name. */
-export function validateCopyTo(body: Record<string, unknown>, showName: string): { ok: true; value: SubtitleCopyTo | null } | { ok: false; error: string } {
-  if (typeof body.copyUrl !== "string" || !body.copyUrl.trim()) return { ok: true, value: null };
-  const folderId = parseFolderId(body.copyUrl);
-  if (!folderId) return { ok: false, error: "The copy folder link doesn't look like a Google Drive folder link." };
-  const project = cleanFolder(typeof body.copyProject === "string" && body.copyProject.trim() ? body.copyProject : showName);
+/** Where to save the finals instead of the show's finals folder, checked. No link = the finals folder. An empty project name means the show's name. */
+export function validateSaveTo(body: Record<string, unknown>, showName: string): { ok: true; value: SubtitleSaveTo | null } | { ok: false; error: string } {
+  if (typeof body.saveUrl !== "string" || !body.saveUrl.trim()) return { ok: true, value: null };
+  const folderId = parseFolderId(body.saveUrl);
+  if (!folderId) return { ok: false, error: "The other folder's link doesn't look like a Google Drive folder link." };
+  const project = cleanFolder(typeof body.saveProject === "string" && body.saveProject.trim() ? body.saveProject : showName);
   if (!project || project.includes("/")) return { ok: false, error: "Enter the project folder's name (one folder, without /)." };
-  const dir = cleanFolder(body.copyDir);
+  const dir = cleanFolder(body.saveDir);
   if (!dir || dir.includes("/")) return { ok: false, error: "Enter the name of the folder to make inside the project (without /), for example: SRT." };
   return { ok: true, value: { folderId, project, dir } };
 }
@@ -171,13 +171,13 @@ export function validateJobInput(body: Record<string, unknown>): { ok: true; val
   const maxPar = up ? MAX_UPSCALE_PARALLEL : MAX_PARALLEL;
   const parallel = body.parallel === undefined ? Math.min(10, maxPar) : intIn(body.parallel, 1, maxPar);
   if (parallel === null) return { ok: false, error: `Run between 1 and ${maxPar} episodes at a time.` };
-  let copyTo: SubtitleCopyTo | null = null;
+  let saveTo: SubtitleSaveTo | null = null;
   if (mode === "show" || mode === "upscale_show") {
-    const v = validateCopyTo(body, showName);
+    const v = validateSaveTo(body, showName);
     if (!v.ok) return v;
-    copyTo = v.value;
+    saveTo = v.value;
   }
-  const common = { showName, sheetId, folderId, mode, style, episodeFrom, episodeTo, episodes, parallel, redo: body.redo === true, copyTo };
+  const common = { showName, sheetId, folderId, mode, style, episodeFrom, episodeTo, episodes, parallel, redo: body.redo === true, saveTo };
   if (up) {
     // Upscale + SRT always delivers the .srt (the kit's three files); the subtitled video goes to the SRT folder, the clean one to the upscaled folder.
     const both = mode === "upscale_show";
@@ -441,12 +441,12 @@ export async function outputDirs(db: Firestore, workspaceId: string, folderId: s
   const jobs = await jobsCol(db).where("workspaceId", "==", workspaceId).get();   // the folder is matched here (no extra index)
   for (const d of jobs.docs) {
     const j = d.data() as SubtitleJob;
-    if (j.folderId === folderId) { add(j.finalDir); add(j.upscaleDir); add(j.copyTo?.dir); }
+    if (j.folderId === folderId) { add(j.finalDir); add(j.upscaleDir); add(j.saveTo?.dir); }
   }
   const show = await showsCol(db).doc(showDocId(workspaceId, showName)).get();
   if (show.exists) {
     const s = show.data() as Record<string, unknown>;
-    add(s.finalDir); add(s.upscaleDir); add(s.upscaleSrtDir); add((s as Partial<SubtitleShow>).copyTo?.dir);
+    add(s.finalDir); add(s.upscaleDir); add(s.upscaleSrtDir); add((s as Partial<SubtitleShow>).saveTo?.dir);
   }
   return [...names.values()].slice(0, 40);
 }
@@ -460,7 +460,7 @@ export async function workerConfig(db: Firestore, jobId: string) {
     status: job.status, showName: job.showName, sheetId: job.sheetId, folderId: job.folderId, mode: job.mode, style: job.style,
     episodeFrom: job.episodeFrom, episodeTo: job.episodeTo, episodes: job.episodes, alsoSrt: job.alsoSrt, redo: job.redo, parallel: job.parallel,
     finalDir: job.finalDir ?? null, nameFormat: job.nameFormat ?? null, kbps: job.kbps ?? null, crop16x9: job.crop16x9 === true, upscaleDir: job.upscaleDir ?? null,
-    copyTo: job.copyTo ?? null,
+    saveTo: job.saveTo ?? null,
   };
 }
 
@@ -497,7 +497,7 @@ export async function saveShow(db: Firestore, workspaceId: string, input: JobInp
   await db.runTransaction(async (tx) => {
     const prev = (await tx.get(ref)).data() as SubtitleShow | undefined;
     const common = { id: ref.id, workspaceId, name: input.showName, sheetId: input.sheetId, folderId: input.folderId, updatedAt: nowIso(),
-      style: saveStyle && input.mode !== "upscale" ? input.style : prev?.style ?? null, copyTo: input.mode === "upscale" ? prev?.copyTo ?? null : input.copyTo };
+      style: saveStyle && input.mode !== "upscale" ? input.style : prev?.style ?? null, saveTo: input.mode === "upscale" ? prev?.saveTo ?? null : input.saveTo };
     let doc: SubtitleShow;
     if (up) {
       // the SRT run's own settings stay as they were (the defaults until a first SRT run saves them)

@@ -53,7 +53,7 @@ export function JobCard({ job, episodes, isOpen, onToggle, onCancel }: { job: Su
   const live = job.status === "queued" || job.status === "running";
   const badge = JOB_BADGE[job.status];
   const up = isUpscaleMode(job.mode);
-  const into = job.mode === "show" && job.finalDir ? ` · into ${job.finalDir}` : job.mode === "upscale_show" ? ` · into ${job.upscaleDir ?? "Upscaled"} and ${job.finalDir}` : job.mode === "upscale" && job.finalDir ? ` · into ${job.finalDir}` : "";
+  const into = job.saveTo ? ` · into ${job.mode === "upscale_show" ? `${job.upscaleDir ?? "Upscaled"} and ` : ""}${job.saveTo.project}/${job.saveTo.dir}` : job.mode === "show" && job.finalDir ? ` · into ${job.finalDir}` : job.mode === "upscale_show" ? ` · into ${job.upscaleDir ?? "Upscaled"} and ${job.finalDir}` : job.mode === "upscale" && job.finalDir ? ` · into ${job.finalDir}` : "";
   const [proof, setProof] = useState<{ name: string; image: string | null; error?: string } | null>(null);
   const openProof = async (e: SubtitleEpisode) => {
     setProof({ name: e.name, image: null });
@@ -69,7 +69,7 @@ export function JobCard({ job, episodes, isOpen, onToggle, onCancel }: { job: Su
       <div className="flex items-start gap-3">
         <button type="button" onClick={onToggle} aria-expanded={isOpen} className="min-w-0 flex-1 text-left">
           <p className="truncate text-sm font-semibold text-foreground">{job.showName} · {range}</p>
-          <p className="text-xs text-foreground-muted">{modeLabel}{job.mode === "burn" || job.mode === "show" || job.mode === "upscale_show" ? ` · ${look}` : ""}{into}{job.copyTo ? ` · copy to ${job.copyTo.project}/${job.copyTo.dir}` : ""} · started {timeAgo(job.createdAt)} by {job.createdBy.displayName}</p>
+          <p className="text-xs text-foreground-muted">{modeLabel}{job.mode === "burn" || job.mode === "show" || job.mode === "upscale_show" ? ` · ${look}` : ""}{into} · started {timeAgo(job.createdAt)} by {job.createdBy.displayName}</p>
         </button>
         <Badge variant={badge.variant}>{badge.label}</Badge>
         <button type="button" onClick={onToggle} aria-label={isOpen ? "Hide episodes" : "Show episodes"} className="rounded-theme p-1 text-foreground-muted hover:bg-surface-muted">

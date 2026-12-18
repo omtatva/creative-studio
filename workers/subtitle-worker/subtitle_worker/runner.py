@@ -27,7 +27,7 @@ class Index:
     finals: list[DriveItem] = field(default_factory=list)
     final_dir_id: str | None = None
     upscale_dir_id: str | None = None
-    copy_project_id: str | None = None  # the existing project folder the extra copy goes into
+    save_project_id: str | None = None  # the finals go into <this project folder>/<saveTo dir> instead of the show's finals folder
 
 
 def in_scope(cfg: dict, n: int) -> bool:
@@ -74,16 +74,16 @@ def child_folder(store: Store, parent_id: str, name: str) -> DriveItem | None:
     return next((it for it in store.list_children(parent_id) if it.is_folder and plain(it.name) == plain(name)), None)
 
 
-def copy_project(store: Store, cfg: dict) -> str | None:
-    """The project folder of the extra copy (<folder>/<project>). It is made by the team, never by the worker: a typo must not start a second
+def save_project(store: Store, cfg: dict) -> str | None:
+    """The project folder the finals go into (<folder>/<project>/<dir>). It is made by the team, never by the worker: a typo must not start a second
     project. Looked up before any work starts, so a wrong name costs nothing."""
-    copy = cfg.get("copyTo")
-    if not copy:
+    to = cfg.get("saveTo")
+    if not to:
         return None
-    found = child_folder(store, copy["folderId"], copy["project"])
+    found = child_folder(store, to["folderId"], to["project"])
     if found is None:
         # Drive answers an empty list, not an error, for a folder the account cannot see
-        raise RuntimeError(f'No folder named "{copy["project"]}" in the copy folder. Check the name, and that the copy folder is shared with {SA_HINT} (Content manager).')
+        raise RuntimeError(f'No folder named "{to["project"]}" in the folder to save in. Check the name, and that that folder is shared with {SA_HINT} (Content manager).')
     return found.id
 
 
@@ -105,17 +105,18 @@ def build_index(store: Store, cfg: dict, final_dir_name: str = ep.DEFAULT_FINAL_
     # Our outputs are never taken for source videos: an upscaled Ep_7.mp4, or a subtitled final, would otherwise be the newest "EP 7" (a subtitled
     # final taken as the source got a second set of subtitles on top, 2026-12-11). Feedo lists every output folder of this show folder (skipDirs).
     skip = {d.id for d in (fd, ud) if d}
-    idx.copy_project_id = copy_project(store, cfg)
-    if idx.copy_project_id:  # if the show folder is that project folder, earlier copies must not be taken for source videos
-        made = child_folder(store, idx.copy_project_id, cfg["copyTo"]["dir"])
-        if made:
+    idx.save_project_id = save_project(store, cfg)
+    if idx.save_project_id:  # the finals live there, not in the show's finals folder (which stays skipped: older finals are not sources)
+        made = child_folder(store, idx.save_project_id, cfg["saveTo"]["dir"])
+        idx.final_dir_id = made.id if made else None
+        if made:  # if the show folder is that project folder, the finals must not be taken for source videos
             skip.add(made.id)
     for name in {ep.DEFAULT_FINAL_DIR, *[n for n in cfg.get("skipDirs") or [] if isinstance(n, str) and n.strip()]}:
         d = ep.find_final_dir(store, idx.root_id, name)
         if d:
             skip.add(d.id)
     idx.videos = ep.walk(store, idx.root_id, skip)
-    idx.finals = [it for it in store.list_children(fd.id) if not it.is_folder] if fd else []
+    idx.finals = [it for it in store.list_children(idx.final_dir_id) if not it.is_folder] if idx.final_dir_id else []
     return idx
 
 
@@ -159,6 +160,12 @@ class Heartbeat:
 
 
 MIME = {"video": "video/mp4", "srt": "application/x-subrip"}
+
+
+def saved_in(cfg: dict) -> str | None:
+    """"<project>/<dir>" when the finals go to another Drive folder."""
+    to = cfg.get("saveTo")
+    return f"{to['project']}/{to['dir']}" if to else None
 
 
 def process_episode(store: Store, cfg: dict, idx: Index, claim: dict, name_pattern: str, final_dir_name: str, threads: int = 4, pipeline=default_pipeline) -> dict:
@@ -211,7 +218,7 @@ def process_episode(store: Store, cfg: dict, idx: Index, claim: dict, name_patte
                 if where == "upscaled":
                     fid = idx.upscale_dir_id or store.ensure_folder(idx.root_id, upscale_dir(cfg) or DEFAULT_UPSCALE_DIR)
                 else:
-                    fid = idx.final_dir_id or store.ensure_folder(idx.root_id, final_dir_name)
+                    fid = idx.final_dir_id or (store.ensure_folder(idx.save_project_id, cfg["saveTo"]["dir"]) if idx.save_project_id else store.ensure_folder(idx.root_id, final_dir_name))
                 folders[where] = fid
                 existing[where] = {it.name: it for it in store.list_children(fid) if not it.is_folder}
             return folders[where]
@@ -222,36 +229,15 @@ def process_episode(store: Store, cfg: dict, idx: Index, claim: dict, name_patte
             kind = "srt" if fname.endswith(".srt") else "video"
             old = existing[where].get(fname)
             if old is not None and not cfg.get("redo"):
-                report["reasons"].append(f"{fname} already exists in {'the upscaled' if where == 'upscaled' else 'the finals'} folder; left untouched.")
+                there = "the upscaled folder" if where == "upscaled" else saved_in(cfg) or "the finals folder"
+                report["reasons"].append(f"{fname} already exists in {there}; left untouched.")
                 report["outputs"].append({"kind": kind, "name": fname, "driveFileId": old.id, "bytes": old.size, "folder": where})
                 continue
             up = store.upload(final_id, path, fname, MIME[kind], replace_id=old.id if old is not None else None)
             report["outputs"].append({"kind": kind, "name": fname, "driveFileId": up.id, "bytes": up.size, "folder": where})
-        if idx.copy_project_id:
-            report["reasons"].append(copy_finals(store, cfg, idx.copy_project_id, [p for p, where in targets if where == "final"]))
+        if idx.save_project_id:
+            report["reasons"].append(f"Saved in {saved_in(cfg)}.")
         return report
-
-
-def copy_finals(store: Store, cfg: dict, project_id: str, paths: list[str]) -> str:
-    """The extra copy of what went to the finals folder. Its failure does not fail the episode (the finals are delivered, and running it again
-    would pay for all the work again): the reason is shown on the episode instead. Returns that note."""
-    copy = cfg["copyTo"]
-    where = f"{copy['project']}/{copy['dir']}"
-    try:
-        folder = store.ensure_folder(project_id, copy["dir"])
-        there = {it.name: it for it in store.list_children(folder) if not it.is_folder}
-        kept = []
-        for path in paths:
-            fname = os.path.basename(path)
-            old = there.get(fname)
-            if old is not None and not cfg.get("redo"):
-                kept.append(fname)
-                continue
-            store.upload(folder, path, fname, MIME["srt" if fname.endswith(".srt") else "video"], replace_id=old.id if old is not None else None)
-        return f"Copied to {where}." if not kept else f"Already in {where}, left untouched: {', '.join(kept)}."
-    except Exception as e:  # noqa: BLE001
-        traceback.print_exc()
-        return f"Delivered to the finals folder, but NOT copied to {where}: {explain(e)[:200]}"
 
 
 class Stopping(BaseException):  # not an Exception, so no "except Exception" on the way can swallow it
@@ -310,8 +296,8 @@ def run_task(store: Store, feedo, job_id: str, task_index: int, worker_id: str, 
     try:
         name_pattern, final_dir_name = show_settings(cfg, name_pattern, final_dir_name)
         idx = build_index(store, cfg, final_dir_name)
-        if task_index == 0 and idx.copy_project_id:
-            store.ensure_folder(idx.copy_project_id, cfg["copyTo"]["dir"])  # made once, up front: also shows that the worker may write there
+        if task_index == 0 and idx.save_project_id:
+            idx.final_dir_id = store.ensure_folder(idx.save_project_id, cfg["saveTo"]["dir"])  # made once, up front: also shows that the worker may write there
     except Exception as e:  # noqa: BLE001 - the job could not start: say why on the job, then stop this task
         if task_index == 0:
             try:

@@ -52,8 +52,8 @@ export interface SubtitleUpscaleSettings {
 
 export const UPSCALE_DEFAULTS: SubtitleUpscaleSettings = { upscaleDir: "Upscaled", upscaleSrtDir: "Upscaled + SRT", upscaleNameFormat: "Ep_{ep}" };
 
-/** An extra copy of the finished files into <folder>/<project>/<dir> (the Studio drive: Shows/<project>/<dir>). The project folder must exist. */
-export interface SubtitleCopyTo {
+/** Save the finished files in <folder>/<project>/<dir> (the Studio drive: Shows/<project>/<dir>) instead of the show's finals folder. The project folder must exist. */
+export interface SubtitleSaveTo {
   folderId: string;
   project: string;
   dir: string;
@@ -67,7 +67,7 @@ export interface SubtitleShow extends SubtitleShowSettings, Partial<SubtitleUpsc
   style: SubtitleStyle | null;
   sheetId: string | null;
   folderId: string | null;
-  copyTo?: SubtitleCopyTo | null;
+  saveTo?: SubtitleSaveTo | null;
   updatedAt: string;
 }
 
@@ -135,7 +135,7 @@ export interface SubtitleJob {
   crop16x9?: boolean;
   /** Upscale + SRT: the folder of the clean upscaled video (finalDir is then the subtitled one's). */
   upscaleDir?: string | null;
-  copyTo?: SubtitleCopyTo | null;
+  saveTo?: SubtitleSaveTo | null;
 }
 
 /** The kit's verdict on an upscale episode: GREEN deliver · AMBER delivered, no script (names may be misspelled) · RED not delivered. */
