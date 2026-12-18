@@ -4,6 +4,7 @@ import { useRef, useState } from "react";
 import { Captions } from "lucide-react";
 import { EmptyState } from "@/components/ui/EmptyState";
 import { JobCard } from "./JobCard";
+import { UNFINISHED, freeEpisodes, liveJobsOfShow, rerunInput } from "@/lib/utils/subtitleRerun";
 import { NewJobForm, type JobRetry } from "./NewJobForm";
 import { getSubtitleJob, type NewSubtitleJob } from "@/services/subtitleService";
 import type { SubtitleEpisode, SubtitleJob, SubtitleShow } from "@/types/subtitle.types";
@@ -35,6 +36,31 @@ export function SubtitlesView(props: {
     setRetry({ nonce: Date.now(), job, episodes: missed.map((e) => e.episode) });
     formRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
   };
+  const [checking, setChecking] = useState<string | null>(null);
+  const [checkNote, setCheckNote] = useState<{ jobId: string; text: string } | null>(null);
+  /** The same job again for its flagged and missing episodes, as a job of its own: whatever is running carries on. */
+  const checkDrive = async (job: SubtitleJob) => {
+    setChecking(job.id);
+    setCheckNote(null);
+    const note = (text: string) => setCheckNote({ jobId: job.id, text });
+    try {
+      const unfinished = (await getSubtitleJob(job.id)).episodes.filter((e) => UNFINISHED.includes(e.status)).map((e) => e.episode);
+      const live = await Promise.all(liveJobsOfShow(jobs ?? [], job.showName).map(async (j) => ({ job: j, episodes: (await getSubtitleJob(j.id)).episodes })));
+      const episodes = freeEpisodes(unfinished, live);
+      if (!episodes.length) return note("Nothing to start: those episodes are already in a running job, or are done.");
+      const input = rerunInput(job, episodes);
+      if (!input) { // a job from the older form: the upload link has to be given once
+        setRetry({ nonce: Date.now(), job, episodes });
+        formRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+        return;
+      }
+      note((await onCreate(input)) ?? `Started a new job for ${episodes.length === 1 ? "1 episode" : `${episodes.length} episodes`}: see the top of the list.`);
+    } catch (err) {
+      note(err instanceof Error ? err.message : "Couldn't check Drive.");
+    } finally {
+      setChecking(null);
+    }
+  };
 
   return (
     <div className="flex flex-col gap-6">
@@ -57,7 +83,7 @@ export function SubtitlesView(props: {
         ) : jobs.length === 0 ? (
           <EmptyState icon={<Captions className="h-8 w-8" />} title="No jobs yet" description="Fill in the form above and start one. Progress shows up here." />
         ) : (
-          jobs.map((j) => <JobCard key={j.id} job={j} episodes={openJobId === j.id ? episodes : null} isOpen={openJobId === j.id} onToggle={() => onToggle(j.id)} onCancel={() => onCancel(j.id)} canCancel={!ownJobsOnly || j.createdBy.uid === ownJobsOnly} onRetry={() => void startRetry(j)} />)
+          jobs.map((j) => <JobCard key={j.id} job={j} episodes={openJobId === j.id ? episodes : null} isOpen={openJobId === j.id} onToggle={() => onToggle(j.id)} onCancel={() => onCancel(j.id)} canCancel={!ownJobsOnly || j.createdBy.uid === ownJobsOnly} onRetry={() => void startRetry(j)} onCheckDrive={() => void checkDrive(j)} isChecking={checking !== null} checkNote={checkNote?.jobId === j.id ? checkNote.text : undefined} />)
         )}
       </div>
     </div>
