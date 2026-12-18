@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { verifyRequestAuth, AuthVerificationError } from "@/lib/server/firebaseAdmin";
 import { enforceRateLimit, RateLimitExceededError } from "@/lib/server/rateLimit";
-import { managerOf } from "@/lib/server/subtitleAccess";
+import { subtitleUserOf } from "@/lib/server/subtitleAccess";
 import { createJob, db, listJobs, listShows, saveShow, startSubtitleWorker, subtitleWorkerConfigured, upscaleWorkerConfigured, validateJobInput } from "@/lib/server/subtitleJobs";
 
 export const runtime = "nodejs";
@@ -21,7 +21,7 @@ export async function GET(request: NextRequest) {
   if (a instanceof NextResponse) return a;
   const workspaceId = request.nextUrl.searchParams.get("workspaceId") ?? "";
   if (!workspaceId) return NextResponse.json({ error: "workspaceId is required." }, { status: 400 });
-  if (!(await managerOf(a.uid, workspaceId)).ok) return NextResponse.json({ error: "Only a workspace owner or admin can use subtitle jobs." }, { status: 403 });
+  if (!(await subtitleUserOf(a.uid, workspaceId)).ok) return NextResponse.json({ error: "You don't have access to Subtitles. Ask your administrator." }, { status: 403 });
   const [jobs, shows] = await Promise.all([listJobs(db(), workspaceId), listShows(db(), workspaceId)]);
   return NextResponse.json({ jobs, shows, workerConfigured: subtitleWorkerConfigured(), upscaleConfigured: upscaleWorkerConfigured() }, { headers: { "Cache-Control": "no-store" } });
 }
@@ -47,8 +47,8 @@ export async function POST(request: NextRequest) {
   }
   const workspaceId = typeof body.workspaceId === "string" ? body.workspaceId : "";
   if (!workspaceId) return NextResponse.json({ error: "workspaceId is required." }, { status: 400 });
-  const who = await managerOf(a.uid, workspaceId);
-  if (!who.ok) return NextResponse.json({ error: "Only a workspace owner or admin can use subtitle jobs." }, { status: 403 });
+  const who = await subtitleUserOf(a.uid, workspaceId);
+  if (!who.ok) return NextResponse.json({ error: "You don't have access to Subtitles. Ask your administrator." }, { status: 403 });
   const input = validateJobInput(body);
   if (!input.ok) return NextResponse.json({ error: input.error }, { status: 400 });
   const job = await createJob(db(), workspaceId, { uid: a.uid, displayName: who.displayName, photoURL: who.photoURL, email: who.email }, input.value);

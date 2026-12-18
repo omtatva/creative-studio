@@ -169,6 +169,19 @@ function AccessControlPageContent() {
         <PageAccessEditor items={sidebarDraft.items} onChange={(items) => setSidebarDraft({ ...sidebarDraft, items })} />
       </SettingsSection>
 
+      <SettingsSection
+        title="Subtitles for members"
+        description="Owners and admins always have Subtitles. Switch this on to give it to this workspace's members too, without changing their role."
+        action={<Button size="sm" onClick={handleSaveSidebar} isLoading={isSavingSidebar}>Save changes</Button>}
+      >
+        <ToggleSwitch
+          checked={fieldDraft.membersUseSubtitles === true}
+          onChange={(v) => setFieldDraft({ ...fieldDraft, membersUseSubtitles: v })}
+          label="Members can use Subtitles"
+          description="They can start subtitle and upscale jobs (every job has a cost) and cancel their own. Viewers never can."
+        />
+      </SettingsSection>
+
       <SettingsSection title="Dashboard widgets" description="Hide individual dashboard widgets workspace-wide.">
         <div className="flex flex-col gap-3">
           {/* workspaces saved before the dashboard redesign may still list widgets that no longer exist */}
@@ -192,7 +205,7 @@ function AccessControlPageContent() {
         <div className="flex flex-col gap-4">
           {FIELD_TOGGLES.map(({ key, label, wired }) => (
             <div key={key}>
-              <ToggleSwitch checked={fieldDraft[key]} onChange={(v) => setFieldDraft({ ...fieldDraft, [key]: v })} label={label} />
+              <ToggleSwitch checked={fieldDraft[key] === true} onChange={(v) => setFieldDraft({ ...fieldDraft, [key]: v })} label={label} />
               {!wired && <p className="mt-1 text-xs text-foreground-muted">No corresponding data exists in this app yet — stored for future use, not currently enforced.</p>}
             </div>
           ))}

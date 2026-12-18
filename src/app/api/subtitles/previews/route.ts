@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { verifyRequestAuth, AuthVerificationError } from "@/lib/server/firebaseAdmin";
 import { enforceRateLimit, RateLimitExceededError } from "@/lib/server/rateLimit";
-import { managerOf } from "@/lib/server/subtitleAccess";
+import { subtitleUserOf } from "@/lib/server/subtitleAccess";
 import { createPreview, db, startPreviewWorker, validatePreviewInput } from "@/lib/server/subtitleJobs";
 
 export const runtime = "nodejs";
@@ -34,7 +34,7 @@ export async function POST(request: NextRequest) {
   }
   const workspaceId = typeof body.workspaceId === "string" ? body.workspaceId : "";
   if (!workspaceId) return NextResponse.json({ error: "workspaceId is required." }, { status: 400 });
-  if (!(await managerOf(uid, workspaceId)).ok) return NextResponse.json({ error: "Only a workspace owner or admin can use subtitle jobs." }, { status: 403 });
+  if (!(await subtitleUserOf(uid, workspaceId)).ok) return NextResponse.json({ error: "You don't have access to Subtitles. Ask your administrator." }, { status: 403 });
   const input = validatePreviewInput(body);
   if (!input.ok) return NextResponse.json({ error: input.error }, { status: 400 });
   const preview = await createPreview(db(), workspaceId, uid, input.value);

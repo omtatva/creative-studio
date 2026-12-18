@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { verifyRequestAuth, AuthVerificationError } from "@/lib/server/firebaseAdmin";
-import { managerOf } from "@/lib/server/subtitleAccess";
+import { subtitleUserOf } from "@/lib/server/subtitleAccess";
 import { PREVIEW_ID_RE, db, getPreview } from "@/lib/server/subtitleJobs";
 
 export const runtime = "nodejs";
@@ -17,6 +17,6 @@ export async function GET(request: NextRequest, { params }: { params: Promise<{ 
   const { previewId } = await params;
   if (!PREVIEW_ID_RE.test(previewId)) return NextResponse.json({ error: "Not found." }, { status: 404 });
   const preview = await getPreview(db(), previewId);
-  if (!preview || !(await managerOf(uid, preview.workspaceId)).ok) return NextResponse.json({ error: "Not found." }, { status: 404 });
+  if (!preview || !(await subtitleUserOf(uid, preview.workspaceId)).ok) return NextResponse.json({ error: "Not found." }, { status: 404 });
   return NextResponse.json({ preview }, { headers: { "Cache-Control": "no-store" } });
 }

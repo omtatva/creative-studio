@@ -30,6 +30,7 @@ import { useUIStore } from "@/store/useUIStore";
 import { ROUTES } from "@/lib/constants/routes";
 import { useNotifications } from "@/hooks/useNotifications";
 import { useWorkspaceSettings } from "@/hooks/useWorkspaceSettings";
+import { useSubtitleAccess } from "@/hooks/useSubtitleAccess";
 import { useWorkspaceContext } from "@/contexts/WorkspaceContext";
 import { useAuthContext } from "@/contexts/AuthContext";
 import { useCurrentMemberRole } from "@/hooks/useCurrentMemberRole";
@@ -74,6 +75,7 @@ export function Sidebar() {
   const { workspace } = useWorkspaceContext();
   const { profile } = useAuthContext();
   const { canAdministerWorkspace, isLoading: isLoadingRole } = useCurrentMemberRole();
+  const { level: subtitleLevel } = useSubtitleAccess();
   const isSuperAdmin = isSuperAdminUser(profile);
   const isCollapsed = useUIStore((s) => s.isSidebarCollapsed);
   const toggleSidebar = useUIStore((s) => s.toggleSidebar);
@@ -110,8 +112,8 @@ export function Sidebar() {
     // (A platform Super Admin has no members doc in a customer workspace but administers it —
     // canAdministerWorkspace = Owner/Admin OR Super Admin.)
     settings: !isLoadingRole && !canAdministerWorkspace,
-    // Subtitle jobs are for owners and admins (the server checks the same thing)
-    subtitles: isLoadingRole || !canAdministerWorkspace,
+    // Owners and admins, and members when Access Control allows it (the server checks the same thing)
+    subtitles: !subtitleLevel,
   };
 
   // Per-workspace branding (settings.branding.logoUrl), NOT the app's

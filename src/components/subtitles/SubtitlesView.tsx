@@ -21,8 +21,10 @@ export function SubtitlesView(props: {
   onCreate: (job: Omit<NewSubtitleJob, "workspaceId">) => Promise<string | null>;
   onToggle: (jobId: string) => void;
   onCancel: (jobId: string) => void;
+  /** A member's uid: they are offered Cancel on their own jobs only. */
+  ownJobsOnly?: string;
 }) {
-  const { workspaceId, shows, jobs, workerConfigured, upscaleConfigured, openJobId, episodes, isCreating, onCreate, onToggle, onCancel } = props;
+  const { workspaceId, shows, jobs, workerConfigured, upscaleConfigured, openJobId, episodes, isCreating, onCreate, onToggle, onCancel, ownJobsOnly } = props;
   const [retry, setRetry] = useState<JobRetry | null>(null);
   const formRef = useRef<HTMLDivElement>(null);
   // Retry fills the form from the job with only the episodes that did not get through; the person checks it (and can change the folder) and starts it.
@@ -56,7 +58,7 @@ export function SubtitlesView(props: {
         ) : jobs.length === 0 ? (
           <EmptyState icon={<Captions className="h-8 w-8" />} title="No jobs yet" description="Fill in the form above and start one. Progress shows up here." />
         ) : (
-          jobs.map((j) => <JobCard key={j.id} job={j} episodes={openJobId === j.id ? episodes : null} isOpen={openJobId === j.id} onToggle={() => onToggle(j.id)} onCancel={() => onCancel(j.id)} onRetry={() => void startRetry(j)} />)
+          jobs.map((j) => <JobCard key={j.id} job={j} episodes={openJobId === j.id ? episodes : null} isOpen={openJobId === j.id} onToggle={() => onToggle(j.id)} onCancel={() => onCancel(j.id)} canCancel={!ownJobsOnly || j.createdBy.uid === ownJobsOnly} onRetry={() => void startRetry(j)} />)
         )}
       </div>
     </div>

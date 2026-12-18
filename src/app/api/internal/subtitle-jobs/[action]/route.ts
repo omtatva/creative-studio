@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { verifySubtitleWorkerCaller } from "@/lib/server/processorAuth";
 import { driveAccessToken } from "@/lib/server/driveConnection";
-import { managerOf } from "@/lib/server/subtitleAccess";
+import { subtitleUserOf } from "@/lib/server/subtitleAccess";
 import {
   CLAIM_ID_RE, EPISODE_ID_RE, JOB_ID_RE, PREVIEW_ID_RE, claimEpisode, completeEpisode, db, failEpisode, finishPreview, heartbeat, jobError, previewConfig, reconcile,
   registerEpisodes, workerConfig, driveSubject,
@@ -35,7 +35,7 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
     const jobId = typeof body.jobId === "string" && JOB_ID_RE.test(body.jobId) ? body.jobId : undefined;
     if (!previewId && !jobId) return NextResponse.json({ error: "Invalid jobId." }, { status: 400 });
     const who = await driveSubject(db(), previewId ? { previewId } : { jobId });
-    const token = who && (await managerOf(who.uid, who.workspaceId)).ok ? await driveAccessToken(who.uid) : null;
+    const token = who && (await subtitleUserOf(who.uid, who.workspaceId)).ok ? await driveAccessToken(who.uid) : null;
     return NextResponse.json(token ?? { accessToken: null }, no);
   }
 

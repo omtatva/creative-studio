@@ -5,15 +5,17 @@ import { EmptyState } from "@/components/ui/EmptyState";
 import { Captions } from "lucide-react";
 import { SubtitlesView } from "@/components/subtitles/SubtitlesView";
 import { useSubtitleJobs } from "@/hooks/useSubtitleJobs";
-import { useCurrentMemberRole } from "@/hooks/useCurrentMemberRole";
+import { useSubtitleAccess } from "@/hooks/useSubtitleAccess";
+import { useAuthContext } from "@/contexts/AuthContext";
 
-/** Owners and admins only (the server enforces it too: every route re-checks the member record). */
+/** Owners and admins, plus members where Access Control allows it (the server enforces it too: every route re-checks the member record). */
 export default function SubtitlesPage() {
-  const { canAdministerWorkspace, isLoading } = useCurrentMemberRole();
+  const { level, isLoading } = useSubtitleAccess();
+  const { firebaseUser } = useAuthContext();
   const s = useSubtitleJobs();
   if (isLoading) return <Loader label="Loading…" />;
-  if (!canAdministerWorkspace) {
-    return <EmptyState icon={<Captions className="h-8 w-8" />} title="Only workspace owners and admins can use Subtitles" description="Ask an owner or admin to run subtitle jobs." />;
+  if (!level) {
+    return <EmptyState icon={<Captions className="h-8 w-8" />} title="You don't have access to Subtitles" description="Ask your administrator to switch it on for members." />;
   }
-  return <SubtitlesView {...s} onCreate={s.create} onToggle={s.toggle} onCancel={(id) => void s.cancel(id)} />;
+  return <SubtitlesView {...s} onCreate={s.create} onToggle={s.toggle} onCancel={(id) => void s.cancel(id)} ownJobsOnly={level === "member" ? firebaseUser?.uid : undefined} />;
 }

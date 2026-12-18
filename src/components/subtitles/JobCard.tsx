@@ -43,7 +43,7 @@ function outputLabel(o: SubtitleOutput, mode: SubtitleJob["mode"]): string {
 const mins = (s: number | undefined) => (s === undefined ? "–" : s >= 60 ? `${Math.floor(s / 60)}m ${Math.round(s % 60)}s` : `${Math.round(s)}s`);
 
 /** One job: progress, a short summary, and (when opened) every episode with its status and the reason if it was flagged. */
-export function JobCard({ job, episodes, isOpen, onToggle, onCancel, onRetry }: { job: SubtitleJob; episodes: SubtitleEpisode[] | null; isOpen: boolean; onToggle: () => void; onCancel: () => void; onRetry: () => void }) {
+export function JobCard({ job, episodes, isOpen, onToggle, onCancel, onRetry, canCancel }: { job: SubtitleJob; episodes: SubtitleEpisode[] | null; isOpen: boolean; onToggle: () => void; onCancel: () => void; onRetry: () => void; canCancel: boolean }) {
   const c = job.counts;
   const total = Math.max(1, c.total);
   const pct = (n: number) => `${(n / total) * 100}%`;
@@ -90,7 +90,7 @@ export function JobCard({ job, episodes, isOpen, onToggle, onCancel, onRetry }: 
         {c.running > 0 && <span className="text-primary"><b className="font-semibold">{c.running}</b> running</span>}
         <span><b className="font-semibold">{c.waiting}</b> waiting</span>
         {c.no_video > 0 && <span>{c.no_video} without a video</span>}
-        {live && <button type="button" onClick={onCancel} className="ml-auto font-medium text-error hover:underline">Cancel</button>}
+        {live && canCancel && <button type="button" onClick={onCancel} className="ml-auto font-medium text-error hover:underline">Cancel</button>}
         {canRetry && <button type="button" onClick={onRetry} className="ml-auto font-medium text-primary hover:underline">{c.failed + c.flagged > 0 ? "Retry failed" : "Retry"}</button>}
       </div>
       {job.message && <p className="mt-2 text-xs text-warning">{job.message}</p>}

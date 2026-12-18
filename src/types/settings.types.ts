@@ -248,6 +248,8 @@ export interface FieldSecuritySettings {
   hideReviews: boolean;
   hideAI: boolean;
   hideBilling: boolean;
+  /** Members (not only owners and admins) may use Subtitles. Off unless the Super Admin switches it on. */
+  membersUseSubtitles?: boolean;
 }
 
 /**
