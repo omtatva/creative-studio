@@ -21,7 +21,7 @@ const variantClasses: Record<ButtonVariant, string> = {
   // --sand border, Slate/secondary text. Callers needing a specific
   // "glass" treatment (e.g. the marketing hero) pass their own
   // className, which cn()/tailwind-merge correctly overrides this with.
-  outline: "border border-sand bg-transparent text-secondary hover:bg-surface-muted",
+  outline: "border border-sand bg-transparent text-secondary hover:bg-surface-muted dark:text-foreground",
   ghost: "bg-transparent text-foreground hover:bg-surface-muted",
   // Semantic muted red (--color-error), not Tailwind's default bright
   // red — destructive actions stay clearly distinguishable without

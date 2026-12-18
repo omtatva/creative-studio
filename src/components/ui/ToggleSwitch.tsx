@@ -24,7 +24,7 @@ export function ToggleSwitch({ checked, onChange, label, description, disabled }
       aria-checked={checked}
       disabled={disabled}
       onClick={() => onChange(!checked)}
-      className={cn("h-5 w-9 shrink-0 rounded-full transition-colors disabled:opacity-50", checked ? "bg-primary" : "bg-surface-muted")}
+      className={cn("h-5 w-9 shrink-0 rounded-full transition-colors disabled:opacity-50", checked ? "bg-primary" : "bg-foreground-muted/30")}
     >
       <span className={cn("block h-4 w-4 translate-y-0.5 rounded-full bg-white transition-transform", checked ? "translate-x-4" : "translate-x-0.5")} />
     </button>
