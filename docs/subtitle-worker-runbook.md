@@ -143,3 +143,10 @@ DEPLOYED 2026-12-18:
 asia-south1-docker.pkg.dev/creative-studio-176c0/feedo/subtitle-worker@sha256:47274fb2619eb2ff7ebecdadb66423146099dc96a3a9c41c821183ba7c4d3440
 asia-southeast1-docker.pkg.dev/creative-studio-176c0/feedo/upscale-worker@sha256:c768b4618f2c1574eb3432876f81821f2fa93d4e707287f00569c9415ea06447
 (builder grants removed and checked).
+
+## Upload link + folder name form (subtitle-worker v10, upscale-worker v9)
+
+The workers accept saveTo without a project level. DEPLOYED 2026-12-18 (before the web change was pushed):
+asia-south1-docker.pkg.dev/creative-studio-176c0/feedo/subtitle-worker@sha256:6ec08f3d3a5b2b6ca2a53ab6dfb7842d09b155c61a6d00dfbcf039280ed7989e
+asia-southeast1-docker.pkg.dev/creative-studio-176c0/feedo/upscale-worker@sha256:a727da6b08f885913170ab540c594894caf7e3377919d9961e1d648a02c4c535
+(builder grants removed and checked: 0, 0, 0).
