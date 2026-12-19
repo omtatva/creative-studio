@@ -4,7 +4,7 @@ import { useCallback, useEffect, useState } from "react";
 import { ChevronDown, ChevronRight, Download, ListChecks, RefreshCw } from "lucide-react";
 import { EmptyState } from "@/components/ui/EmptyState";
 import { getSubtitleReport } from "@/services/subtitleService";
-import { episodeRanges, subtitleReportCsv } from "@/lib/utils/subtitleReport";
+import { clock, doneLength, episodeRanges, subtitleReportCsv } from "@/lib/utils/subtitleReport";
 import type { SubtitleReport, SubtitleReportShow } from "@/types/subtitle.types";
 
 const BUTTON = "inline-flex items-center gap-1.5 rounded-theme border border-border px-3 py-1.5 text-sm text-foreground hover:bg-surface-muted disabled:opacity-50";
@@ -32,12 +32,13 @@ function ShowRows({ show }: { show: SubtitleReportShow }) {
           </button>
         </td>
         <td className="py-2.5 text-right tabular-nums">{show.done.length}</td>
+        <td className="py-2.5 text-right tabular-nums">{clock(doneLength(show).seconds)}</td>
         <td className={`py-2.5 text-right tabular-nums ${show.problems.length ? "font-semibold text-red-600" : ""}`}>{show.problems.length}</td>
         <td className="py-2.5 text-right tabular-nums">{show.running.length}</td>
       </tr>
       {open && (
         <tr>
-          <td colSpan={4} className="pb-3 pl-6">
+          <td colSpan={5} className="pb-3 pl-6">
             <div className="flex flex-col gap-1.5 rounded-theme bg-surface-muted px-3 py-2.5 text-sm">
               {show.problems.map((p) => (
                 <p key={p.episode} className="break-words text-foreground">
@@ -46,6 +47,12 @@ function ShowRows({ show }: { show: SubtitleReportShow }) {
               ))}
               {show.running.length > 0 && <p className="text-foreground-muted">Running: {episodeRanges(show.running)}</p>}
               {show.done.length > 0 && <p className="text-foreground-muted">Done: {episodeRanges(show.done)}</p>}
+              {show.done.length > 0 && (
+                <ul aria-label="Length of each done episode" className="grid max-h-48 grid-cols-[repeat(auto-fill,minmax(7rem,1fr))] gap-x-3 overflow-y-auto tabular-nums text-foreground-muted">
+                  {show.done.map((n) => <li key={n}><span className="text-foreground">{n}</span> · {show.lengths[n] ? clock(show.lengths[n]!) : "no length"}</li>)}
+                </ul>
+              )}
+              {doneLength(show).unknown > 0 && <p className="text-foreground-muted">{doneLength(show).unknown} done without a length, not in the total.</p>}
               {show.missing.length > 0 && <p className="text-foreground-muted">No record: {episodeRanges(show.missing)}</p>}
             </div>
           </td>
@@ -99,11 +106,12 @@ export function EpisodeList({ workspaceId }: { workspaceId: string | null }) {
         <EmptyState icon={<ListChecks className="h-8 w-8" />} title="No episodes yet" description="Start a job and its episodes are listed here." />
       ) : (
         <div className="overflow-x-auto rounded-theme border border-border px-3">
-          <table className="w-full min-w-[420px] text-sm">
+          <table className="w-full min-w-[520px] text-sm">
             <thead>
               <tr className="text-xs uppercase tracking-wide text-foreground-muted">
                 <th className="py-2 text-left font-semibold">Show</th>
                 <th className="w-20 py-2 text-right font-semibold">Done</th>
+                <th className="w-28 py-2 text-right font-semibold">Duration</th>
                 <th className="w-24 py-2 text-right font-semibold">Flagged</th>
                 <th className="w-20 py-2 text-right font-semibold">Running</th>
               </tr>
@@ -113,6 +121,7 @@ export function EpisodeList({ workspaceId }: { workspaceId: string | null }) {
               <tr className="border-t border-border font-semibold">
                 <td className="py-2.5">Total</td>
                 <td className="py-2.5 text-right tabular-nums">{total((s) => s.done.length)}</td>
+                <td className="py-2.5 text-right tabular-nums">{clock(total((s) => doneLength(s).seconds))}</td>
                 <td className="py-2.5 text-right tabular-nums">{total((s) => s.problems.length)}</td>
                 <td className="py-2.5 text-right tabular-nums">{total((s) => s.running.length)}</td>
               </tr>

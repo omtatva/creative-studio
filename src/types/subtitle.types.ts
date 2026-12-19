@@ -97,6 +97,8 @@ export type SubtitleEpisodeStatus = "waiting" | "no_video" | "running" | "ok" | 
 export interface SubtitleReportShow {
   name: string;
   done: number[];
+  /** Video length in seconds of each done episode that has one. */
+  lengths: Record<number, number>;
   running: number[];
   problems: { episode: number; status: "flagged" | "failed" | "no_video"; reason: string; at: string }[];
   /** Numbers between the show's first and last episode that no job has a result for. */

@@ -29,7 +29,7 @@ export async function GET(request: NextRequest) {
   const jobs = await jobsCol(db()).where("workspaceId", "==", workspaceId).get();
   const all = await Promise.all(jobs.docs.map(async (d) => {
     const job = d.data() as Omit<ReportJob, "episodes">;
-    const episodes = await episodesCol(db(), d.id).select("episode", "status", "reasons", "updatedAt").get();
+    const episodes = await episodesCol(db(), d.id).select("episode", "status", "reasons", "seconds", "updatedAt").get();
     return { showName: job.showName, status: job.status, createdAt: job.createdAt, episodes: episodes.docs.map((e) => e.data() as ReportJob["episodes"][number]) };
   }));
   return NextResponse.json(buildSubtitleReport(all), { headers: { "Cache-Control": "no-store" } });

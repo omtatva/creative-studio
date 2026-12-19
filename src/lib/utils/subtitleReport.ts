@@ -5,7 +5,7 @@ export interface ReportJob {
   showName: string;
   status: SubtitleJobStatus;
   createdAt: string;
-  episodes: { episode: number; status: SubtitleEpisodeStatus; reasons?: string[]; updatedAt: string }[];
+  episodes: { episode: number; status: SubtitleEpisodeStatus; reasons?: string[]; seconds?: number | null; updatedAt: string }[];
 }
 
 /** "216-227, 229" for a list of episode numbers. */
@@ -21,9 +21,34 @@ export function episodeRanges(numbers: number[]): string {
   return parts.join(", ");
 }
 
+/** 576 -> "9:36", 3725 -> "1:02:05". */
+export function clock(seconds: number): string {
+  const s = Math.round(seconds);
+  const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60);
+  const two = (n: number) => String(n).padStart(2, "0");
+  return h ? `${h}:${two(m)}:${two(s % 60)}` : `${m}:${two(s % 60)}`;
+}
+
+/** The length of all the done episodes together, and how many of them have no length on record. */
+export function doneLength(show: SubtitleReportShow): { seconds: number; unknown: number } {
+  let seconds = 0, unknown = 0;
+  for (const n of show.done) {
+    if (show.lengths[n]) seconds += show.lengths[n]!;
+    else unknown++;
+  }
+  return { seconds, unknown };
+}
+
 const showKey = (name: string) => name.trim().replace(/\s+/g, " ").toLowerCase();
 
-interface Run { status: SubtitleEpisodeStatus; reason: string; at: string; live: boolean }
+interface Run { status: SubtitleEpisodeStatus; reason: string; seconds: number | null; at: string; live: boolean }
+
+/** A run that made the episode measured the video itself; one that only found it already made has the sheet's figure. */
+function lengthOf(runs: Run[]): number | null {
+  const good = runs.filter((r) => r.status === "ok" && r.seconds);
+  const measured = good.filter((r) => !r.reason.startsWith("Already has a final"));
+  return (measured.length ? measured : good).pop()?.seconds ?? null;
+}
 
 /**
  * Every episode once per show, whatever number of jobs ran it: done if any run delivered it, else running if a live job has it in hand, else what its
@@ -40,7 +65,7 @@ export function buildSubtitleReport(jobs: ReportJob[], now = new Date().toISOStr
     for (const e of job.episodes) {
       const runs = show.episodes.get(e.episode) ?? [];
       // A cancelled job can still be finishing the episode it has in hand.
-      runs.push({ status: e.status, reason: (e.reasons ?? []).join("; "), at: e.updatedAt, live: e.status === "running" || (e.status === "waiting" && liveJob) });
+      runs.push({ status: e.status, reason: (e.reasons ?? []).join("; "), seconds: e.seconds ?? null, at: e.updatedAt, live: e.status === "running" || (e.status === "waiting" && liveJob) });
       show.episodes.set(e.episode, runs);
     }
   }
@@ -48,12 +73,17 @@ export function buildSubtitleReport(jobs: ReportJob[], now = new Date().toISOStr
   const list: SubtitleReportShow[] = [];
   for (const show of shows.values()) {
     const done: number[] = [], running: number[] = [], problems: SubtitleReportShow["problems"] = [], known: number[] = [];
+    const lengths: Record<number, number> = {};
     for (const [episode, runs] of show.episodes) {
       const results = runs.filter((r) => r.status !== "cancelled" && (r.status !== "waiting" || r.live)).sort((a, b) => (a.at < b.at ? -1 : 1));
       const last = results[results.length - 1];
       if (!last) continue;
       known.push(episode);
-      if (results.some((r) => r.status === "ok")) done.push(episode);
+      if (results.some((r) => r.status === "ok")) {
+        done.push(episode);
+        const length = lengthOf(results);
+        if (length) lengths[episode] = length;
+      }
       else if (results.some((r) => r.live)) running.push(episode);
       else if (last.status === "flagged" || last.status === "failed" || last.status === "no_video") problems.push({ episode, status: last.status, reason: last.reason, at: last.at });
     }
@@ -61,7 +91,7 @@ export function buildSubtitleReport(jobs: ReportJob[], now = new Date().toISOStr
     const have = new Set(known);
     const missing: number[] = [];
     for (let n = Math.min(...known), end = Math.max(...known); n < end; n++) if (!have.has(n)) missing.push(n);
-    list.push({ name: show.name, done: done.sort((a, b) => a - b), running: running.sort((a, b) => a - b), problems: problems.sort((a, b) => a.episode - b.episode), missing });
+    list.push({ name: show.name, done: done.sort((a, b) => a - b), lengths, running: running.sort((a, b) => a - b), problems: problems.sort((a, b) => a.episode - b.episode), missing });
   }
   return { at: now, shows: list.sort((a, b) => a.name.localeCompare(b.name)) };
 }
@@ -73,14 +103,18 @@ const cell = (value: string | number) => {
 };
 
 const STATUS_LABEL = { flagged: "Flagged", failed: "Failed", no_video: "No video" } as const;
+const minutes = (seconds: number) => Math.round((seconds / 60) * 100) / 100;
 
 /** The same list as a sheet: one summary line per show, then one line per episode that needs attention. */
 export function subtitleReportCsv(report: SubtitleReport): string {
   const sum = (f: (s: SubtitleReportShow) => number) => report.shows.reduce((t, s) => t + f(s), 0);
   const rows: (string | number)[][] = [
-    ["Show", "Done", "Flagged / failed", "Running", "Done episodes", "Flagged / failed episodes", "No record"],
-    ...report.shows.map((s) => [s.name, s.done.length, s.problems.length, s.running.length, episodeRanges(s.done), episodeRanges(s.problems.map((p) => p.episode)), episodeRanges(s.missing)]),
-    ["Total", sum((s) => s.done.length), sum((s) => s.problems.length), sum((s) => s.running.length)],
+    ["Show", "Done", "Done length (h:mm:ss)", "Done minutes", "Done without a length", "Flagged / failed", "Running", "Done episodes", "Flagged / failed episodes", "No record"],
+    ...report.shows.map((s) => [s.name, s.done.length, clock(doneLength(s).seconds), minutes(doneLength(s).seconds), doneLength(s).unknown, s.problems.length, s.running.length, episodeRanges(s.done), episodeRanges(s.problems.map((p) => p.episode)), episodeRanges(s.missing)]),
+    ["Total", sum((s) => s.done.length), clock(sum((s) => doneLength(s).seconds)), minutes(sum((s) => doneLength(s).seconds)), sum((s) => doneLength(s).unknown), sum((s) => s.problems.length), sum((s) => s.running.length)],
+    [],
+    ["Show", "Done episode", "Length", "Minutes"],
+    ...report.shows.flatMap((s) => s.done.map((n) => [s.name, n, s.lengths[n] ? clock(s.lengths[n]!) : "", s.lengths[n] ? minutes(s.lengths[n]!) : ""])),
     [],
     ["Show", "Episode", "Status", "Reason"],
     ...report.shows.flatMap((s) => s.problems.map((p) => [s.name, p.episode, STATUS_LABEL[p.status], p.reason])),

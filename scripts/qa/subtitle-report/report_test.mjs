@@ -1,7 +1,7 @@
 // node --test scripts/qa/subtitle-report/report_test.mjs
 import assert from "node:assert/strict";
 import test from "node:test";
-import { buildSubtitleReport, episodeRanges, subtitleReportCsv } from "../../../src/lib/utils/subtitleReport.ts";
+import { buildSubtitleReport, clock, doneLength, episodeRanges, subtitleReportCsv } from "../../../src/lib/utils/subtitleReport.ts";
 
 const ep = (episode, status, updatedAt = "2026-12-19T10:00:00Z", reasons = []) => ({ episode, status, updatedAt, reasons });
 const job = (episodes, { showName = "Show", status = "done", createdAt = "2026-12-19T09:00:00Z" } = {}) => ({ showName, status, createdAt, episodes });
@@ -36,6 +36,23 @@ test("spellings of a show's name are one show, under the newest spelling", () =>
   const r = buildSubtitleReport([job([ep(1, "failed")], { showName: "how to  build", createdAt: "2026-12-10T00:00:00Z" }), job([ep(2, "ok")], { showName: "How To Build", createdAt: "2026-12-13T00:00:00Z" })]);
   assert.equal(r.shows.length, 1);
   assert.equal(r.shows[0].name, "How To Build");
+});
+
+test("lengths: the measured one wins, and each episode is counted once", () => {
+  const run = (episode, seconds, reasons = [], updatedAt = "2026-12-19T10:00:00Z", status = "ok") => ({ ...ep(episode, status, updatedAt, reasons), seconds });
+  const s = only([
+    job([run(1, 500), run(2, 600), run(3, null), run(4, 90, ["short"], "2026-12-19T10:00:00Z", "flagged")]),
+    job([run(1, 480, ["Already has a final; left untouched."], "2026-12-19T11:00:00Z"), run(2, 601, [], "2026-12-19T11:00:00Z")]),
+  ]);
+  assert.deepEqual(s.lengths, { 1: 500, 2: 601 });
+  assert.deepEqual(doneLength(s), { seconds: 1101, unknown: 1 });
+});
+
+test("lengths read as a clock, and the sheet totals them", () => {
+  assert.deepEqual([clock(576), clock(3725), clock(0)], ["9:36", "1:02:05", "0:00"]);
+  const csv = subtitleReportCsv(buildSubtitleReport([job([{ ...ep(1, "ok"), seconds: 90 }, { ...ep(2, "ok"), seconds: 3600 }])]));
+  assert.ok(csv.includes('"1:01:30","61.5"'));
+  assert.ok(csv.includes('"Show","1","1:30","1.5"'));
 });
 
 test("the sheet quotes text and never starts a cell as a formula", () => {
