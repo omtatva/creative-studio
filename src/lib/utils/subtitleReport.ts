@@ -1,4 +1,4 @@
-import type { SubtitleEpisodeStatus, SubtitleJobStatus, SubtitleReport, SubtitleReportShow } from "@/types/subtitle.types";
+import type { SubtitleEpisodeStatus, SubtitleJobStatus, SubtitleRepeat, SubtitleReport, SubtitleReportShow } from "@/types/subtitle.types";
 
 /** The parts of a job and of its episodes that the episode list is made from. */
 export interface ReportJob {
@@ -50,6 +50,38 @@ function lengthOf(runs: Run[]): number | null {
   return (measured.length ? measured : good).pop()?.seconds ?? null;
 }
 
+const CLOSE_SECONDS = 1.5;
+const IN_A_ROW = 3;
+
+/**
+ * Videos that seem to be there twice, in two shows or under two numbers of one show. Only lengths are compared, and single episodes often share
+ * a length by chance, so it takes three episodes in a row with the same lengths. Once two shows line up like that, every match at that spacing counts.
+ */
+export function findRepeats(shows: SubtitleReportShow[]): SubtitleRepeat[] {
+  const found: SubtitleRepeat[] = [];
+  for (let i = 0; i < shows.length; i++) {
+    for (let j = i; j < shows.length; j++) {
+      const a = shows[i]!, b = shows[j]!;
+      const bySpacing = new Map<number, number[]>();
+      for (const [na, la] of Object.entries(a.lengths)) {
+        for (const [nb, lb] of Object.entries(b.lengths)) {
+          const spacing = Number(nb) - Number(na);
+          if ((i === j && spacing <= 0) || Math.abs(la - lb) > CLOSE_SECONDS) continue;
+          const list = bySpacing.get(spacing);
+          if (list) list.push(Number(na));
+          else bySpacing.set(spacing, [Number(na)]);
+        }
+      }
+      for (const [spacing, numbers] of bySpacing) {
+        numbers.sort((x, y) => x - y);
+        if (!numbers.some((n, k) => numbers[k + IN_A_ROW - 1] === n + IN_A_ROW - 1)) continue;
+        found.push({ a: a.name, b: b.name, episodes: numbers, others: numbers.map((n) => n + spacing), seconds: numbers.reduce((t, n) => t + a.lengths[n]!, 0) });
+      }
+    }
+  }
+  return found.sort((x, y) => y.episodes.length - x.episodes.length);
+}
+
 /**
  * Every episode once per show, whatever number of jobs ran it: done if any run delivered it, else running if a live job has it in hand, else what its
  * latest run said (flagged, failed, no video). `missing` are the numbers between the show's first and last one that no run has a result for.
@@ -93,7 +125,8 @@ export function buildSubtitleReport(jobs: ReportJob[], now = new Date().toISOStr
     for (let n = Math.min(...known), end = Math.max(...known); n < end; n++) if (!have.has(n)) missing.push(n);
     list.push({ name: show.name, done: done.sort((a, b) => a - b), lengths, running: running.sort((a, b) => a - b), problems: problems.sort((a, b) => a.episode - b.episode), missing });
   }
-  return { at: now, shows: list.sort((a, b) => a.name.localeCompare(b.name)) };
+  list.sort((a, b) => a.name.localeCompare(b.name));
+  return { at: now, shows: list, repeats: findRepeats(list) };
 }
 
 /** A cell that a spreadsheet won't run as a formula (show names and reasons are typed or reported text). */
@@ -112,6 +145,10 @@ export function subtitleReportCsv(report: SubtitleReport): string {
     ["Show", "Done", "Done length (h:mm:ss)", "Done minutes", "Done without a length", "Flagged / failed", "Running", "Done episodes", "Flagged / failed episodes", "No record"],
     ...report.shows.map((s) => [s.name, s.done.length, clock(doneLength(s).seconds), minutes(doneLength(s).seconds), doneLength(s).unknown, s.problems.length, s.running.length, episodeRanges(s.done), episodeRanges(s.problems.map((p) => p.episode)), episodeRanges(s.missing)]),
     ["Total", sum((s) => s.done.length), clock(sum((s) => doneLength(s).seconds)), minutes(sum((s) => doneLength(s).seconds)), sum((s) => doneLength(s).unknown), sum((s) => s.problems.length), sum((s) => s.running.length)],
+    ...(report.repeats.length
+      ? [[], ["Possible same video: show", "Episodes", "Same as show", "Episodes", "Count", "Length (h:mm:ss)"],
+          ...report.repeats.map((r) => [r.a, episodeRanges(r.episodes), r.b, episodeRanges(r.others), r.episodes.length, clock(r.seconds)])]
+      : []),
     [],
     ["Show", "Done episode", "Length", "Minutes"],
     ...report.shows.flatMap((s) => s.done.map((n) => [s.name, n, s.lengths[n] ? clock(s.lengths[n]!) : "", s.lengths[n] ? minutes(s.lengths[n]!) : ""])),

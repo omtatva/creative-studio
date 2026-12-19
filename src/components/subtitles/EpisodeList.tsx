@@ -100,6 +100,18 @@ export function EpisodeList({ workspaceId }: { workspaceId: string | null }) {
         </div>
       </div>
       {error && <p className="text-sm text-red-600">{error}</p>}
+      {report && report.repeats.length > 0 && (
+        <div role="status" className="rounded-theme border border-amber-500/50 bg-amber-500/10 px-3 py-2.5 text-sm text-foreground">
+          <p className="font-semibold">Possible same video</p>
+          {report.repeats.map((r) => (
+            <p key={`${r.a}|${r.b}|${r.others[0]}`} className="mt-1 break-words">
+              <span className="font-medium">{r.a}</span> EP {episodeRanges(r.episodes)} and <span className="font-medium">{r.b}</span> EP {episodeRanges(r.others)}
+              <span className="text-foreground-muted"> ({r.episodes.length} episodes, {clock(r.seconds)})</span>
+            </p>
+          ))}
+          <p className="mt-1.5 text-xs text-foreground-muted">Only the lengths are compared. Play one pair to be sure.</p>
+        </div>
+      )}
       {!report ? (
         !error && <div className="h-24 animate-pulse rounded-theme bg-surface-muted" />
       ) : report.shows.length === 0 ? (

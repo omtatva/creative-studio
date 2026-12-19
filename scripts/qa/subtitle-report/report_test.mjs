@@ -55,6 +55,24 @@ test("lengths read as a clock, and the sheet totals them", () => {
   assert.ok(csv.includes('"Show","1","1:30","1.5"'));
 });
 
+const show = (showName, lengths) => job(Object.entries(lengths).map(([n, seconds]) => ({ ...ep(Number(n), "ok"), seconds })), { showName });
+
+test("same video: two shows with the same lengths, gaps and all", () => {
+  const r = buildSubtitleReport([show("A", { 1: 500, 2: 610, 3: 555, 5: 700, 9: 480 }), show("B", { 1: 500.8, 2: 610, 3: 554.2, 5: 701, 9: 530 })]);
+  assert.deepEqual(r.repeats.map((x) => [x.a, x.b, x.episodes, x.others, x.seconds]), [["A", "B", [1, 2, 3, 5], [1, 2, 3, 5], 2365]]);
+  assert.ok(subtitleReportCsv(r).includes('"A","1-3, 5","B","1-3, 5","4","39:25"'));
+});
+
+test("same video: under other numbers, also inside one show", () => {
+  const r = buildSubtitleReport([show("A", { 1: 500, 2: 610, 3: 555, 11: 500, 12: 610, 13: 555 })]);
+  assert.deepEqual(r.repeats.map((x) => [x.a, x.b, x.episodes, x.others]), [["A", "A", [1, 2, 3], [11, 12, 13]]]);
+});
+
+test("same video: a few lengths that happen to agree say nothing", () => {
+  const r = buildSubtitleReport([show("A", { 1: 500, 2: 610, 3: 555, 7: 600 }), show("B", { 1: 500, 2: 610, 3: 580, 7: 600, 8: 900 })]);
+  assert.deepEqual(r.repeats, []);
+});
+
 test("the sheet quotes text and never starts a cell as a formula", () => {
   const csv = subtitleReportCsv(buildSubtitleReport([job([ep(1, "flagged", "2026-12-19T10:00:00Z", ['say "hi"'])], { showName: "=HYPERLINK(1)" })]));
   assert.ok(csv.includes(`"'=HYPERLINK(1)"`));

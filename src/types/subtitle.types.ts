@@ -105,9 +105,20 @@ export interface SubtitleReportShow {
   missing: number[];
 }
 
+/** Episodes that look like one video: `episodes` of show `a` against `others` (in the same order) of show `b`. */
+export interface SubtitleRepeat {
+  a: string;
+  b: string;
+  episodes: number[];
+  others: number[];
+  /** Length of these episodes together, counted once. */
+  seconds: number;
+}
+
 export interface SubtitleReport {
   at: string;
   shows: SubtitleReportShow[];
+  repeats: SubtitleRepeat[];
 }
 
 export interface SubtitleCounts {
