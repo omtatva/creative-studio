@@ -4,6 +4,7 @@ import { useRef, useState } from "react";
 import { Captions } from "lucide-react";
 import { EmptyState } from "@/components/ui/EmptyState";
 import { JobCard } from "./JobCard";
+import { EpisodeList } from "./EpisodeList";
 import { UNFINISHED, freeEpisodes, liveJobsOfShow, rerunInput } from "@/lib/utils/subtitleRerun";
 import { NewJobForm, type JobRetry } from "./NewJobForm";
 import { getSubtitleJob, type NewSubtitleJob } from "@/services/subtitleService";
@@ -27,6 +28,7 @@ export function SubtitlesView(props: {
 }) {
   const { workspaceId, shows, jobs, workerConfigured, upscaleConfigured, openJobId, episodes, isCreating, onCreate, onToggle, onCancel, ownJobsOnly } = props;
   const [retry, setRetry] = useState<JobRetry | null>(null);
+  const [tab, setTab] = useState<"jobs" | "episodes">("jobs");
   const formRef = useRef<HTMLDivElement>(null);
   // Retry fills the form from the job with only the episodes that did not get through; the person checks it (and can change the folder) and starts it.
   const startRetry = async (job: SubtitleJob) => {
@@ -77,8 +79,16 @@ export function SubtitlesView(props: {
         <NewJobForm workspaceId={workspaceId} shows={shows} onCreate={onCreate} isCreating={isCreating} workerConfigured={workerConfigured} upscaleConfigured={upscaleConfigured} retry={retry} />
       </div>
       <div className="flex flex-col gap-3">
-        <h2 className="text-xs font-semibold uppercase tracking-wide text-foreground-muted">Jobs</h2>
-        {jobs === null ? (
+        <div role="tablist" className="flex gap-1">
+          {(["jobs", "episodes"] as const).map((t) => (
+            <button key={t} type="button" role="tab" aria-selected={tab === t} onClick={() => setTab(t)} className={`rounded-theme px-3 py-1.5 text-xs font-semibold uppercase tracking-wide ${tab === t ? "bg-primary/10 text-primary" : "text-foreground-muted hover:bg-surface-muted"}`}>
+              {t === "jobs" ? "Jobs" : "Episode list"}
+            </button>
+          ))}
+        </div>
+        {tab === "episodes" ? (
+          <EpisodeList workspaceId={workspaceId} />
+        ) : jobs === null ? (
           <div className="h-24 animate-pulse rounded-theme bg-surface-muted" />
         ) : jobs.length === 0 ? (
           <EmptyState icon={<Captions className="h-8 w-8" />} title="No jobs yet" description="Fill in the form above and start one. Progress shows up here." />

@@ -1,0 +1,89 @@
+import type { SubtitleEpisodeStatus, SubtitleJobStatus, SubtitleReport, SubtitleReportShow } from "@/types/subtitle.types";
+
+/** The parts of a job and of its episodes that the episode list is made from. */
+export interface ReportJob {
+  showName: string;
+  status: SubtitleJobStatus;
+  createdAt: string;
+  episodes: { episode: number; status: SubtitleEpisodeStatus; reasons?: string[]; updatedAt: string }[];
+}
+
+/** "216-227, 229" for a list of episode numbers. */
+export function episodeRanges(numbers: number[]): string {
+  const sorted = [...numbers].sort((a, b) => a - b);
+  const parts: string[] = [];
+  for (let i = 0; i < sorted.length; i++) {
+    let j = i;
+    while (j + 1 < sorted.length && sorted[j + 1] === sorted[j]! + 1) j++;
+    parts.push(j > i ? `${sorted[i]}-${sorted[j]}` : `${sorted[i]}`);
+    i = j;
+  }
+  return parts.join(", ");
+}
+
+const showKey = (name: string) => name.trim().replace(/\s+/g, " ").toLowerCase();
+
+interface Run { status: SubtitleEpisodeStatus; reason: string; at: string; live: boolean }
+
+/**
+ * Every episode once per show, whatever number of jobs ran it: done if any run delivered it, else running if a live job has it in hand, else what its
+ * latest run said (flagged, failed, no video). `missing` are the numbers between the show's first and last one that no run has a result for.
+ */
+export function buildSubtitleReport(jobs: ReportJob[], now = new Date().toISOString()): SubtitleReport {
+  const shows = new Map<string, { name: string; namedAt: string; episodes: Map<number, Run[]> }>();
+  for (const job of jobs) {
+    const key = showKey(job.showName);
+    let show = shows.get(key);
+    if (!show) shows.set(key, (show = { name: job.showName, namedAt: job.createdAt, episodes: new Map() }));
+    else if (job.createdAt > show.namedAt) Object.assign(show, { name: job.showName, namedAt: job.createdAt });   // the newest spelling wins
+    const liveJob = job.status === "queued" || job.status === "running";
+    for (const e of job.episodes) {
+      const runs = show.episodes.get(e.episode) ?? [];
+      // A cancelled job can still be finishing the episode it has in hand.
+      runs.push({ status: e.status, reason: (e.reasons ?? []).join("; "), at: e.updatedAt, live: e.status === "running" || (e.status === "waiting" && liveJob) });
+      show.episodes.set(e.episode, runs);
+    }
+  }
+
+  const list: SubtitleReportShow[] = [];
+  for (const show of shows.values()) {
+    const done: number[] = [], running: number[] = [], problems: SubtitleReportShow["problems"] = [], known: number[] = [];
+    for (const [episode, runs] of show.episodes) {
+      const results = runs.filter((r) => r.status !== "cancelled" && (r.status !== "waiting" || r.live)).sort((a, b) => (a.at < b.at ? -1 : 1));
+      const last = results[results.length - 1];
+      if (!last) continue;
+      known.push(episode);
+      if (results.some((r) => r.status === "ok")) done.push(episode);
+      else if (results.some((r) => r.live)) running.push(episode);
+      else if (last.status === "flagged" || last.status === "failed" || last.status === "no_video") problems.push({ episode, status: last.status, reason: last.reason, at: last.at });
+    }
+    if (!known.length) continue;
+    const have = new Set(known);
+    const missing: number[] = [];
+    for (let n = Math.min(...known), end = Math.max(...known); n < end; n++) if (!have.has(n)) missing.push(n);
+    list.push({ name: show.name, done: done.sort((a, b) => a - b), running: running.sort((a, b) => a - b), problems: problems.sort((a, b) => a.episode - b.episode), missing });
+  }
+  return { at: now, shows: list.sort((a, b) => a.name.localeCompare(b.name)) };
+}
+
+/** A cell that a spreadsheet won't run as a formula (show names and reasons are typed or reported text). */
+const cell = (value: string | number) => {
+  const s = String(value);
+  return `"${(/^[=+\-@\t\r]/.test(s) ? `'${s}` : s).replace(/"/g, '""')}"`;
+};
+
+const STATUS_LABEL = { flagged: "Flagged", failed: "Failed", no_video: "No video" } as const;
+
+/** The same list as a sheet: one summary line per show, then one line per episode that needs attention. */
+export function subtitleReportCsv(report: SubtitleReport): string {
+  const sum = (f: (s: SubtitleReportShow) => number) => report.shows.reduce((t, s) => t + f(s), 0);
+  const rows: (string | number)[][] = [
+    ["Show", "Done", "Flagged / failed", "Running", "Done episodes", "Flagged / failed episodes", "No record"],
+    ...report.shows.map((s) => [s.name, s.done.length, s.problems.length, s.running.length, episodeRanges(s.done), episodeRanges(s.problems.map((p) => p.episode)), episodeRanges(s.missing)]),
+    ["Total", sum((s) => s.done.length), sum((s) => s.problems.length), sum((s) => s.running.length)],
+    [],
+    ["Show", "Episode", "Status", "Reason"],
+    ...report.shows.flatMap((s) => s.problems.map((p) => [s.name, p.episode, STATUS_LABEL[p.status], p.reason])),
+  ];
+  return `\ufeff${rows.map((r) => r.map(cell).join(",")).join("\r\n")}`;
+}

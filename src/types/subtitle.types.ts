@@ -93,6 +93,21 @@ export type SubtitleJobStatus = "queued" | "running" | "done" | "cancelled" | "f
 /** waiting: has a video, not started · no_video: nothing to process yet · running · ok: delivered · flagged: a check failed (reason shown) · failed: the worker could not finish · cancelled */
 export type SubtitleEpisodeStatus = "waiting" | "no_video" | "running" | "ok" | "flagged" | "failed" | "cancelled";
 
+/** The episode list: every episode once per show, across all of the workspace's jobs. */
+export interface SubtitleReportShow {
+  name: string;
+  done: number[];
+  running: number[];
+  problems: { episode: number; status: "flagged" | "failed" | "no_video"; reason: string; at: string }[];
+  /** Numbers between the show's first and last episode that no job has a result for. */
+  missing: number[];
+}
+
+export interface SubtitleReport {
+  at: string;
+  shows: SubtitleReportShow[];
+}
+
 export interface SubtitleCounts {
   total: number;
   waiting: number;

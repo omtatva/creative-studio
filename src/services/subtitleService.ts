@@ -1,5 +1,5 @@
 import { getCurrentUser } from "@/lib/firebase/auth";
-import type { SubtitleEpisode, SubtitleJob, SubtitleMode, SubtitlePreview, SubtitleShow, SubtitleStyle } from "@/types/subtitle.types";
+import type { SubtitleEpisode, SubtitleJob, SubtitleMode, SubtitlePreview, SubtitleReport, SubtitleShow, SubtitleStyle } from "@/types/subtitle.types";
 
 async function call<T>(path: string, init?: RequestInit): Promise<T> {
   const user = getCurrentUser();
@@ -61,7 +61,8 @@ export interface NewSubtitlePreview {
 
 export const listSubtitleJobs = (workspaceId: string) => call<{ jobs: SubtitleJob[]; shows: SubtitleShow[]; workerConfigured: boolean; upscaleConfigured?: boolean }>(`/api/subtitles/jobs?workspaceId=${encodeURIComponent(workspaceId)}`);
 export const createSubtitleJob = (job: NewSubtitleJob) => call<{ job: SubtitleJob; started: boolean }>("/api/subtitles/jobs", { method: "POST", body: JSON.stringify(job) });
-export const getSubtitleJob = (jobId: string) => call<{ job: SubtitleJob; episodes: SubtitleEpisode[] }>(`/api/subtitles/jobs/${encodeURIComponent(jobId)}`);
+export const getSubtitleReport = (workspaceId: string) => call<SubtitleReport>(`/api/subtitles/report?workspaceId=${encodeURIComponent(workspaceId)}`);
+export const getSubtitleJob = (jobId: string)=> call<{ job: SubtitleJob; episodes: SubtitleEpisode[] }>(`/api/subtitles/jobs/${encodeURIComponent(jobId)}`);
 export const cancelSubtitleJob = (jobId: string) => call<{ job: SubtitleJob }>(`/api/subtitles/jobs/${encodeURIComponent(jobId)}`, { method: "POST", body: JSON.stringify({ action: "cancel" }) });
 export const createSubtitlePreview = (p: NewSubtitlePreview) => call<{ preview: SubtitlePreview }>("/api/subtitles/previews", { method: "POST", body: JSON.stringify(p) });
 export const getSubtitleProof = (jobId: string, episodeId: string) => call<{ image: string }>(`/api/subtitles/jobs/${encodeURIComponent(jobId)}?proof=${encodeURIComponent(episodeId)}`);
