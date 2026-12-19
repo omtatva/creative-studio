@@ -7,8 +7,8 @@ export const db = () => adminDb();
 
 /**
  * Starts the subtitle worker (a Cloud Run Job) for one job. The job name comes from SUBTITLE_WORKER_JOB; unset = no worker set up yet, and the job just
- * stays queued with a plain note. `parallel` becomes the number of tasks (episodes processed at the same time); each task claims episodes until none
- * are left. The GPU (upscale) job is different: one task per episode (MAX_EPISODES_PER_TASK=1), so every task stays well under an hour (long GPU tasks
+ * stays queued with a plain note. `parallel` is the most tasks (episodes processed at the same time), never more than the episodes asked for; each
+ * task claims episodes until none are left. The GPU (upscale) job is different: one task per episode (MAX_EPISODES_PER_TASK=1), so every task stays well under an hour (long GPU tasks
  * can be pre-empted) and a task that is stopped is retried by Cloud Run; how many run at once is the GPU job's own parallelism (the GPU quota).
  * Never throws: the person's request already succeeded.
  */
@@ -67,7 +67,8 @@ export async function startSubtitleWorker(jobId: string): Promise<{ ok: boolean;
   }
   const r = gpu
     ? await runWorker([{ name: "JOB_ID", value: jobId }, { name: "MAX_EPISODES_PER_TASK", value: "1" }], episodeCount(job), true)
-    : await runWorker([{ name: "JOB_ID", value: jobId }], job.parallel, false);
+    // Never more machines than episodes: a task with nothing to do is still billed for at least a minute.
+    : await runWorker([{ name: "JOB_ID", value: jobId }], Math.min(job.parallel, episodeCount(job)), false);
   if (r.ok) return { ok: true };
   const error = `The worker couldn't be started${r.status ? ` (${r.status})` : ""}. Try again in a moment.`;
   await setJobMessage(adminDb(), jobId, error).catch(() => undefined);
